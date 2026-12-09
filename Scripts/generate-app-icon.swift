@@ -216,8 +216,19 @@ func appendUInt32BE(_ value: UInt32, to data: inout Data) {
     withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
 }
 
-// Entrypoint: Scripts/generate-app-icon.swift [output_icns_path] [optional_verify_png_path]
+// Entrypoint:
+//   Scripts/generate-app-icon.swift [output_icns_path] [optional_verify_png_path]
+//   Scripts/generate-app-icon.swift --png <pixel_size> <output_png_path>
 let args = Array(CommandLine.arguments.dropFirst())
+if args.count == 3, args[0] == "--png", let px = Int(args[1]), px > 0 {
+    let outURL = URL(fileURLWithPath: args[2])
+    let png = try renderIconPNGData(pixelSize: px, dpi: 144)
+    try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try png.write(to: outURL)
+    print("Generated lossless vector PNG (\(px)x\(px), \(png.count) bytes) at \(outURL.path)")
+    exit(0)
+}
+
 let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let outputIcnsURL = args.count >= 1
     ? URL(fileURLWithPath: args[0])

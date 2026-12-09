@@ -1,55 +1,92 @@
-# Unclam
-
-**Unclam** 是一款面向 Apple Silicon MacBook 的轻量原生菜单栏工具：在**保持笔记本开盖**（保留外接屏原彩显示 True Tone、内建触控板/键盘/Touch ID，且关闭外接屏电源不触发合盖强制休眠）的前提下，**自动将内建屏幕从系统桌面拓扑中软断开**，并在休眠唤醒后自动维持断开。
+<div align="center">
+  <img src="docs/icon.png" width="128" height="128" alt="Unclam App Icon" />
+  <h1>Unclam</h1>
+  <p>
+    <strong>Keep your MacBook lid open. Turn the built-in display off.</strong><br />
+    A lightweight native macOS menu-bar utility for Apple Silicon MacBooks that cleanly soft-disconnects the built-in display whenever an external monitor is connected — while preserving True Tone, Touch ID, and open-lid ergonomics.
+  </p>
+  <p>
+    <a href="https://github.com/WainWong/Unclam/releases">
+      <img src="https://img.shields.io/badge/version-0.2.0-2B50EC?style=flat-square" alt="Version 0.2.0" />
+    </a>
+    <img src="https://img.shields.io/badge/macOS-14%2B-1D3B94?style=flat-square" alt="macOS 14+" />
+    <img src="https://img.shields.io/badge/Apple_Silicon-arm64-29B6F6?style=flat-square" alt="Apple Silicon" />
+    <img src="https://img.shields.io/badge/Swift-6.0-F25C36?style=flat-square" alt="Swift 6.0" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-MIT-1C5C59?style=flat-square" alt="MIT License" />
+    </a>
+  </p>
+  <p>
+    <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+  </p>
+</div>
 
 ---
 
-## 核心特性
+## Why Unclam?
 
-- **真正软断开，零光标迷路**：内建屏在接入外接显示器时从系统在线桌面拓扑摘除（无需开启镜像，外接屏与内建屏均保持各自原生比例无黑边）。
-- **单一总开关**：右上角菜单栏一键切换「单外接屏模式」（开启 / 暂停双屏），无多开关冲突状态。
-- **四重防黑屏保险**：
-  1. **会话级内存生效（`.forSession`）**：绝不修改系统磁盘全局显示配置，极端情况下**注销或重启电脑 100% 自动恢复内建屏**；
-  2. **拔线 / 关外接屏电源 0 延迟恢复**：自动识破 macOS `'unkn'` 无头虚拟占位屏，物理外接屏下线瞬间自动点亮内建屏；
-  3. **首次断开 15 秒自动回滚确认框**：首次生效时若 15 秒内未点击确认自动恢复双屏；
-  4. **免权限全局盲按救援热键 `⌃⌥⌘U` + 命令行 `--restore`**：无需申请“辅助功能/键盘监控”隐私权限，任何时候按 `Control + Option + Command + U` 立即点亮内建屏并切回双屏。
-- **超轻原生 `AppKit`**：无 Dock 图标、不占 `Cmd + Tab`，无需安装完整版 Xcode，仅凭 macOS Command Line Tools 即可编译打包。
+Traditional macOS clamshell mode forces you to close your MacBook lid, which disables the built-in True Tone ambient light sensor, blocks Touch ID / keyboard / trackpad, hurts thermal airflow, and puts your Mac to sleep the moment your external display powers off.
+
+**Unclam** solves this cleanly in software: keep your MacBook lid open on your desk, and Unclam removes the built-in panel from macOS's active display topology whenever a physical external monitor is online — then restores it automatically the instant you unplug or power off the monitor.
 
 ---
 
-## 构建与安装
+## Key Features
+
+- **True Soft-Disconnect (No Cursor Drift, No Mirroring Hack)**: Removes the built-in display directly from the active desktop topology rather than dimming backlight to zero or mirroring displays — zero invisible screen edges, zero aspect-ratio black bars, and full True Tone preservation on your external monitor.
+- **Unmistakable Menu-Bar UI**: Pure vector `20×18pt` monochrome template icons reflect your live physical screen state at a glance (external only / dual display / built-in only), show your connected monitor's real name (e.g., `U2790B`), and ship with native `English` & `简体中文` localization.
+- **Four-Layer Anti-Lockout Safety Net**:
+  1. **Session-Only Memory Scope (`.forSession`)**: Never writes persistent display disables to disk — logging out or rebooting is guaranteed to restore your built-in screen.
+  2. **Zero-Delay Recovery on Unplug / Power-Off**: Filters out macOS `'unkn'` headless virtual placeholder displays and immediately brings the built-in panel back online when the last physical external display disappears.
+  3. **15-Second First-Disconnect Confirmation**: On first disconnect, shows a floating confirmation panel with a countdown bar on the external monitor and automatically rolls back if unconfirmed.
+  4. **Zero-Permission Global Rescue Hotkey (`⌃⌥⌘U`) + CLI `--restore`**: Uses Carbon `RegisterEventHotKey` (requires zero Accessibility or Input Monitoring permissions) so pressing `Control + Option + Command + U` immediately restores the built-in display and pauses single-external mode at any time.
+- **Ultra-Lightweight Native AppKit**: Under 400 KB arm64 binary, no Dock icon (`LSUIElement`), zero third-party dependencies, and builds cleanly with macOS Command Line Tools alone (no full `Xcode.app` required).
+
+---
+
+## Build & Install
+
+Requires **macOS 14+** and **Xcode Command Line Tools** (`xcode-select --install`).
 
 ```bash
-# 1. 运行单元测试
+# 1. Run unit tests (17 tests covering hardware safety guards & coordinator state machine)
 swift test
 
-# 2. 一键编译并打包 Release 版 Unclam.app（产物位于 dist/Unclam.app）
+# 2. Build and ad-hoc sign dist/Unclam.app (Release, arm64)
 chmod +x Scripts/build-app.sh
 ./Scripts/build-app.sh
 
-# 3. 安装到「应用程序」目录（开启“登录时自动启动”需位于 /Applications）
+# 3. Install into /Applications (required for native Launch at Login)
 cp -R dist/Unclam.app /Applications/
 open /Applications/Unclam.app
 ```
 
+> **Optional**: To regenerate `Resources/AppIcon.icns` or `docs/icon.png` from the lossless pure-vector CoreGraphics source, run `swift Scripts/generate-app-icon.swift`.
+
 ---
 
-## 紧急恢复与命令行诊断
+## CLI Diagnostics & Emergency Restore
 
-同一可执行文件内置命令行诊断与恢复通道：
+The bundled executable also serves as a CLI diagnostic and emergency recovery tool:
 
 ```bash
-# 查看当前显示器拓扑与安全守卫状态
+# Inspect current display topology, safety guards, and persisted preferences
 /Applications/Unclam.app/Contents/MacOS/Unclam --status
 
-# 强制点亮恢复内建屏幕并暂停单外接屏模式
+# Force-restore the built-in display, pause single-external mode, and sync the live menu-bar app
 /Applications/Unclam.app/Contents/MacOS/Unclam --restore
 ```
 
 ---
 
-## 已知硬件与系统边界
+## Hardware & System Notes
 
-- **推荐显示设置**：请在 `系统设置 → 显示器` 中保持**「停止镜像（扩展显示器）」**，避免 16:9 外接屏与 16:10 内建屏互相拉伸产生黑边。
-- **内建屏重新上电瞬间亮度过渡**：内建面板从完全断电重新上线时，Apple 显示协处理器（DCP）会先按硬件默认初始亮度通电约 `0.1–0.3s`，随后系统亮度服务同步已保存亮度，属硬件上电固定时序。
-- **电池供电场景**：建议在接电源或显示器 PD 供电时使用；纯电池供电且断开内建屏时，长时间锁屏可能受 macOS `powerd` 省电策略影响进入整机休眠。
+- **Use Extended Display Mode**: Keep `System Settings → Displays` set to **Extended Display** (not Mirroring) so your external monitor and built-in display keep their native aspect ratios.
+- **Brief Brightness Ramp on Re-Enable**: When the built-in display powers back on from a soft-disconnect, Apple's Display Coprocessor (DCP) briefly brings the panel up at its hardware default brightness (~`0.1–0.3s`) before macOS restores your saved brightness level.
+- **Battery Power**: Best used while plugged into AC or USB-C PD monitor power; on pure battery with the built-in panel disconnected, prolonged screen lock may still trigger `powerd` system sleep.
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 wainwong
