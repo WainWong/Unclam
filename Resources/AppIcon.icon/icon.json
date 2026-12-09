@@ -1,0 +1,48 @@
+{
+  "fill-specializations" : [
+    {
+      "value" : {
+        "solid" : "srgb:0.99216,0.99216,0.99608,1.00000"
+      }
+    },
+    {
+      "appearance" : "dark",
+      "value" : {
+        "solid" : "srgb:0.10588,0.11373,0.14510,1.00000"
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "Laptop.svg",
+          "name" : "Laptop"
+        }
+      ],
+      "name" : "BuiltInLaptop",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.35
+      }
+    },
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "DisplayFrame.svg",
+          "name" : "DisplayFrame"
+        }
+      ],
+      "name" : "ExternalDisplayFrame",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.35
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

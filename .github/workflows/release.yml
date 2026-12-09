@@ -1,0 +1,101 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & actool environment
+        run: |
+          xcodebuild -version
+          xcrun --find actool
+
+      - name: Run UnclamCore unit tests
+        run: swift test
+
+      - name: Resolve build version
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          else
+            TAG="dev-${GITHUB_SHA::7}"
+            VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build Unclam.app with native layered Assets.car
+        env:
+          REQUIRE_ASSETS_CAR: "1"
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          chmod +x Scripts/build-app.sh
+          ./Scripts/build-app.sh
+
+      - name: Verify bundle, signature, and Assets.car catalog
+        run: |
+          test -f dist/Unclam.app/Contents/Resources/Assets.car
+          test -f dist/Unclam.app/Contents/Resources/AppIcon.icns
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' dist/Unclam.app/Contents/Info.plist
+          codesign --verify --deep --strict dist/Unclam.app
+          assetutil -I dist/Unclam.app/Contents/Resources/Assets.car | head -n 40
+
+      - name: Package release ZIP and SHA-256 checksum
+        run: |
+          ZIP_NAME="Unclam-${{ steps.meta.outputs.tag }}-macos-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/Unclam.app "dist/${ZIP_NAME}"
+          (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt)
+          ls -lh "dist/${ZIP_NAME}" dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unclam-${{ steps.meta.outputs.tag }}-macos-arm64
+          path: |
+            dist/Unclam-${{ steps.meta.outputs.tag }}-macos-arm64.zip
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP_PATH="dist/Unclam-${TAG}-macos-arm64.zip"
+          cat <<'EOF' > dist/release-notes.md
+          ## Unclam
+
+          ### Highlights
+          - Native layered `Assets.car` app icon compiled with Xcode 26 (`Default`, `Dark`, and `Clear` Liquid Glass appearances on macOS 26+, with lossless `AppIcon.icns` fallback for macOS 14/15).
+          - Custom `20×18pt` pure-vector menu-bar icons synchronized with Unclam's brand geometry.
+          - Bilingual `English` & `简体中文` interface with live external display name detection.
+          - Auto Layout 15-second first-disconnect confirmation window and live CLI `--restore` menu-bar sync.
+
+          ### Installation / 安装说明
+          1. Download and double-click the `.zip` archive to extract `Unclam.app`, then move it into `/Applications`.
+          2. Because this open-source build uses free ad-hoc signing (not notarized with a paid Apple Developer ID), macOS Gatekeeper may block the first launch from a browser download. Run once in Terminal:
+             ```bash
+             xattr -dr com.apple.quarantine /Applications/Unclam.app
+             ```
+             Then open `Unclam.app` normally.
+          EOF
+
+          gh release create "${TAG}" \
+            "${ZIP_PATH}" \
+            "dist/SHA256SUMS.txt" \
+            --title "Unclam ${TAG}" \
+            --notes-file dist/release-notes.md

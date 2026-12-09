@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1000 1000">
+  <!-- Straight interlocking display bands -->
+  <rect x="235" y="314" width="106" height="177" fill="#F25C36"/>
+  <rect x="340" y="209" width="404" height="106" fill="#2B50EC"/>
+  <rect x="743" y="314" width="106" height="300" fill="#29B6F6"/>
+  <rect x="507" y="613" width="237" height="106" fill="#FA9438"/>
+
+  <!-- Multiply-style overlapping outer rounded corners -->
+  <path d="M 235 315 L 235 287 A 78 78 0 0 1 313 209 L 341 209 L 341 315 Z" fill="#272264"/>
+  <path d="M 743 209 L 771 209 A 78 78 0 0 1 849 287 L 849 315 L 743 315 Z" fill="#1D3B94"/>
+  <path d="M 743 613 L 849 613 L 849 641 A 78 78 0 0 1 771 719 L 743 719 Z" fill="#1C5C59"/>
+</svg>

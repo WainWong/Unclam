@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1000 1000">
+  <!-- Lower-left dormant laptop lid -->
+  <path d="M 185 729 L 185 549 A 26 26 0 0 1 211 523 L 449 523 A 26 26 0 0 1 475 549 L 475 729 Z" fill="#808995"/>
+  <!-- Inner off-screen panel -->
+  <rect x="213" y="551" width="234" height="152" rx="6" ry="6" fill="#E3E7ED"/>
+  <!-- Laptop base pill -->
+  <rect x="151" y="751" width="358" height="40" rx="20" ry="20" fill="#808995"/>
+</svg>
