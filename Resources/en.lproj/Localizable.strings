@@ -1,0 +1,54 @@
+/* Status Header */
+"status.checking" = "Checking displays…";
+"status.external_only.named" = "External Only · %@";
+"status.external_only.named_multi" = "External Only · %@ +%d";
+"status.external_only.count_one" = "External Only · 1 Display";
+"status.external_only.count" = "External Only · %d Displays";
+"status.dual_display.named" = "Dual Display · %@ + Built-in";
+"status.dual_display.generic" = "Dual Display · Built-in On";
+"status.paused.no_external" = "Paused · No External Display";
+"status.standby" = "Built-in Only · Auto on Connect";
+"status.awaiting_confirm" = "Awaiting Confirmation · Reverts in 15s";
+"status.transition.wake" = "Waiting for external display to wake…";
+"status.transition.signal" = "Waiting for external display signal…";
+"status.transition.stabilize" = "External display connected, switching…";
+"status.error" = "Error · %@";
+
+/* Tooltips */
+"tooltip.external_only.named" = "Unclam — External Only (%@)";
+"tooltip.external_only.generic" = "Unclam — External Only";
+"tooltip.dual_display" = "Unclam — Dual Display";
+"tooltip.builtin_only" = "Unclam — Built-in Only (auto-switches on connect)";
+"tooltip.paused_no_external" = "Unclam — Paused (no external display)";
+"tooltip.awaiting_confirm" = "Unclam — Awaiting first-time confirmation";
+"tooltip.transitioning" = "Unclam — %@";
+"tooltip.error" = "Unclam Error — %@";
+
+/* Menu Items */
+"menu.mode_toggle" = "Single External Mode";
+"menu.restore_builtin" = "Restore Built-in Display";
+"menu.launch_at_login" = "Launch at Login";
+"menu.about" = "About Unclam";
+"menu.quit" = "Quit Unclam";
+
+/* About Panel */
+"about.credits" = "Open-lid single external display utility with True Tone preserved.\n\n⌃⌥⌘U: Restore built-in display anytime\nQuitting automatically restores the built-in display.";
+
+/* First-Disconnect Confirmation */
+"confirm.title" = "Unclam";
+"confirm.headline" = "Built-in Display Disconnected";
+"confirm.body" = "If your external display looks right, click Keep to save this setting. You won't be asked again. Press ⌃⌥⌘U anytime to restore.";
+"confirm.countdown" = "Reverting to dual display in %ds";
+"confirm.keep" = "Keep";
+"confirm.revert" = "Revert";
+
+/* Alerts */
+"alert.login_approval.title" = "Approve Login Item in System Settings";
+"alert.login_approval.message" = "macOS requires enabling Unclam under System Settings → General → Login Items.";
+"alert.login_approval.open_settings" = "Open Login Items";
+"alert.login_approval.later" = "Later";
+"alert.login_error.title" = "Unable to Update Launch at Login";
+"alert.login_error.message" = "Move Unclam.app into the Applications folder (/Applications) before enabling Launch at Login.\n\nDetails: %@";
+"alert.ok" = "OK";
+"alert.fatal.title" = "Unclam Could Not Initialize Display Services";
+"alert.fatal.quit" = "Quit";

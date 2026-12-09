@@ -1,0 +1,54 @@
+/* Status Header */
+"status.checking" = "正在检查显示器…";
+"status.external_only.named" = "单外接屏 · %@";
+"status.external_only.named_multi" = "单外接屏 · %@ 等 %d 台";
+"status.external_only.count_one" = "单外接屏 · 已连接外接屏";
+"status.external_only.count" = "单外接屏 · 外接 %d 台";
+"status.dual_display.named" = "双屏模式 · %@ + 内建屏";
+"status.dual_display.generic" = "双屏模式 · 内建屏已开启";
+"status.paused.no_external" = "已暂停 · 未连接外接屏";
+"status.standby" = "仅内建屏 · 连接外接屏自动切换";
+"status.awaiting_confirm" = "等待确认 · 15 秒未确认自动恢复";
+"status.transition.wake" = "正在等待外接屏唤醒…";
+"status.transition.signal" = "正在等待外接屏点亮…";
+"status.transition.stabilize" = "外接屏已连接，即将切换…";
+"status.error" = "异常 · %@";
+
+/* Tooltips */
+"tooltip.external_only.named" = "Unclam — 仅外接屏 (%@)";
+"tooltip.external_only.generic" = "Unclam — 单外接屏生效中";
+"tooltip.dual_display" = "Unclam — 双屏模式";
+"tooltip.builtin_only" = "Unclam — 仅内建屏（连接外接屏自动切换）";
+"tooltip.paused_no_external" = "Unclam — 已暂停（未连接外接屏）";
+"tooltip.awaiting_confirm" = "Unclam — 等待首次安全确认";
+"tooltip.transitioning" = "Unclam — %@";
+"tooltip.error" = "Unclam 异常 — %@";
+
+/* Menu Items */
+"menu.mode_toggle" = "单外接屏模式";
+"menu.restore_builtin" = "恢复内建屏幕";
+"menu.launch_at_login" = "登录时自动启动";
+"menu.about" = "关于 Unclam";
+"menu.quit" = "退出 Unclam";
+
+/* About Panel */
+"about.credits" = "开盖单外接屏工具，保持外接屏原彩显示。\n\n⌃⌥⌘U：随时恢复内建屏幕\n退出应用时自动点亮内建屏幕。";
+
+/* First-Disconnect Confirmation */
+"confirm.title" = "Unclam";
+"confirm.headline" = "内建屏幕已断开";
+"confirm.body" = "若外接显示器画面正常，点击「保持单屏」即可生效，后续不再提示。随时可按 ⌃⌥⌘U 恢复内建屏。";
+"confirm.countdown" = "%d 秒后自动恢复双屏";
+"confirm.keep" = "保持单屏";
+"confirm.revert" = "恢复双屏";
+
+/* Alerts */
+"alert.login_approval.title" = "需在系统设置中批准登录项";
+"alert.login_approval.message" = "macOS 要求在「系统设置 → 通用 → 登录项」中允许 Unclam 自启。";
+"alert.login_approval.open_settings" = "打开登录项设置";
+"alert.login_approval.later" = "稍后";
+"alert.login_error.title" = "无法切换登录自启";
+"alert.login_error.message" = "请先将 Unclam.app 移入「应用程序（/Applications）」文件夹后再开启登录自启。\n\n系统详情：%@";
+"alert.ok" = "好";
+"alert.fatal.title" = "Unclam 无法初始化显示器服务";
+"alert.fatal.quit" = "退出";

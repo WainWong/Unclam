@@ -1,0 +1,476 @@
+import Foundation
+import Testing
+@testable import UnclamCore
+
+@MainActor
+final class ManualTestScheduler: TimerScheduling {
+    final class ScheduledEntry: CancellableTimer {
+        let id = UUID()
+        let fireDate: Date
+        var isCancelled = false
+        let action: @MainActor () -> Void
+
+        init(fireDate: Date, action: @escaping @MainActor () -> Void) {
+            self.fireDate = fireDate
+            self.action = action
+        }
+
+        func cancel() {
+            isCancelled = true
+        }
+    }
+
+    var now: Date = Date(timeIntervalSince1970: 1_000_000)
+    private var entries: [ScheduledEntry] = []
+
+    @discardableResult
+    func schedule(after delay: TimeInterval, action: @escaping @MainActor () -> Void) -> CancellableTimer {
+        let entry = ScheduledEntry(fireDate: now.addingTimeInterval(max(0, delay)), action: action)
+        entries.append(entry)
+        return entry
+    }
+
+    func advance(by seconds: TimeInterval) {
+        let target = now.addingTimeInterval(seconds)
+        while true {
+            entries.removeAll(where: \.isCancelled)
+            guard let next = entries
+                .filter({ !$0.isCancelled && $0.fireDate <= target })
+                .min(by: { $0.fireDate < $1.fireDate }) else {
+                break
+            }
+            now = next.fireDate
+            next.isCancelled = true
+            entries.removeAll { $0.id == next.id }
+            next.action()
+        }
+        now = target
+    }
+}
+
+@MainActor
+final class MockEventMonitor: SystemEventMonitoring {
+    private var handler: (@MainActor (SystemEvent) -> Void)?
+    private(set) var isRunning = false
+
+    func start(handler: @escaping @MainActor (SystemEvent) -> Void) {
+        self.handler = handler
+        self.isRunning = true
+    }
+
+    func stop() {
+        self.handler = nil
+        self.isRunning = false
+    }
+
+    func emit(_ event: SystemEvent) {
+        handler?(event)
+    }
+}
+
+private func makeIsolatedPrefs(confirmedFirst: Bool = true) -> PreferencesStore {
+    let suite = "com.unclam.coordtests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    let store = PreferencesStore(defaults: defaults)
+    store.hasConfirmedFirstDisconnect = confirmedFirst
+    store.lastKnownBuiltInDisplayID = 1
+    return store
+}
+
+private func builtInDescriptor(online: Bool) -> DisplayDescriptor {
+    DisplayDescriptor(
+        id: 1,
+        isBuiltIn: true,
+        isOnline: online,
+        isActive: online,
+        isAsleep: false,
+        vendorID: 0x610,
+        modelID: 0xa061,
+        width: 1920,
+        height: 1200
+    )
+}
+
+private func externalDescriptor(id: UInt32 = 2, online: Bool = true, asleep: Bool = false) -> DisplayDescriptor {
+    DisplayDescriptor(
+        id: id,
+        isBuiltIn: false,
+        isOnline: online,
+        isActive: online,
+        isAsleep: asleep,
+        vendorID: 0x5e3,
+        modelID: 0x2790,
+        width: 1920,
+        height: 1080
+    )
+}
+
+private func unknPlaceholderDescriptor(id: UInt32 = 53) -> DisplayDescriptor {
+    DisplayDescriptor(
+        id: id,
+        isBuiltIn: false,
+        isOnline: true,
+        isActive: true,
+        isAsleep: false,
+        vendorID: DisplayDescriptor.unknownVendorID,
+        modelID: 0x717
+    )
+}
+
+@Suite("DisplayCoordinator Phase B State Machine")
+@MainActor
+struct DisplayCoordinatorTests {
+    @Test("Boot self-heal immediately restores offline built-in screen when no external display is connected")
+    func bootSelfHealRestoresBuiltIn() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: false), unknPlaceholderDescriptor()],
+            onlineIDs: [53],
+            skyLightIDs: [53]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+
+        #expect(backend.calls.count == 1)
+        #expect(backend.calls[0].id == 1 && backend.calls[0].enabled == true)
+        #expect(coordinator.snapshot.status == .standbyNoExternal)
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("Stabilize debounce cancels disconnect on transient dock flicker and disconnects once stable for 0.8s")
+    func stabilizeDebounceAndBounceCancellation() {
+        let backend = MockDisplayBackend(descriptors: [builtInDescriptor(online: true), externalDescriptor(online: true)])
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+        #expect(backend.calls.isEmpty) // Waiting 0.8s debounce
+
+        // Simulate USB-C dock dropping signal at t = +0.4s before stabilizing
+        scheduler.advance(by: 0.4)
+        backend.descriptorsByID[2] = externalDescriptor(online: false)
+        backend.onlineIDs = [1]
+        monitor.emit(.displayTopologyChanged)
+
+        scheduler.advance(by: 1.0)
+        #expect(backend.calls.isEmpty)
+        #expect(coordinator.snapshot.status == .standbyNoExternal)
+
+        // Now external monitor reconnects and stays stable for 0.8s
+        backend.descriptorsByID[2] = externalDescriptor(online: true)
+        backend.onlineIDs = [1, 2]
+        monitor.emit(.displayTopologyChanged)
+
+        scheduler.advance(by: 0.79)
+        #expect(backend.calls.isEmpty)
+        scheduler.advance(by: 0.02)
+        #expect(backend.calls.count == 1)
+        #expect(backend.calls[0].id == 1 && backend.calls[0].enabled == false)
+        #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+    }
+
+    @Test("Zero-delay immediate restore when external monitor powers off into 'unkn' placeholder while awake")
+    func immediateRestoreOnExternalPowerOff() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
+            onlineIDs: [2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+        #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+
+        // External monitor turns off -> WindowServer replaces id=2 with 'unkn' id=53 and hides id=1
+        backend.descriptorsByID[2] = externalDescriptor(online: false)
+        backend.descriptorsByID[53] = unknPlaceholderDescriptor(id: 53)
+        backend.onlineIDs = [53]
+        backend.skyLightIDs = [53]
+        monitor.emit(.displayTopologyChanged)
+
+        // Restored synchronously at t = +0.0s without advancing scheduler!
+        #expect(backend.calls.count == 1)
+        #expect(backend.calls[0].id == 1 && backend.calls[0].enabled == true)
+        #expect(coordinator.snapshot.status == .standbyNoExternal)
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("Suppresses transitions during sleep and re-disconnects after slow external monitor handshakes on wake")
+    func sleepSuppressionAndSlowWakeReconnect() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
+            onlineIDs: [2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+
+        // Screens go to sleep, and DP monitor drops HPD 1s later while asleep -> MUST NOT wake Mac!
+        monitor.emit(.screensDidSleep)
+        backend.descriptorsByID[2] = externalDescriptor(online: false)
+        backend.onlineIDs = []
+        monitor.emit(.displayTopologyChanged)
+        scheduler.advance(by: 10.0)
+        #expect(backend.calls.isEmpty)
+
+        // Mac wakes up: macOS turns built-in back ON immediately, external monitor still handshaking
+        backend.descriptorsByID[1] = builtInDescriptor(online: true)
+        backend.onlineIDs = [1]
+        monitor.emit(.screensDidWake)
+        #expect(backend.calls.isEmpty)
+
+        // External monitor finishes DP handshake 1.8s after wake (caught via wake poll or callback)
+        scheduler.advance(by: 1.8)
+        backend.descriptorsByID[2] = externalDescriptor(online: true)
+        backend.onlineIDs = [1, 2]
+        // Even without an explicit CG callback, wake poll at +2.0s detects external monitor and schedules 0.8s disconnect
+        scheduler.advance(by: 1.1)
+
+        #expect(backend.calls.count == 1)
+        #expect(backend.calls[0].id == 1 && backend.calls[0].enabled == false)
+        #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+    }
+
+    @Test("Rescues built-in display after 2.5s grace if external cable was unplugged while Mac was asleep")
+    func wakeRescueWhenUnpluggedDuringSleep() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
+            onlineIDs: [2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+        #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+
+        // Mac goes to sleep, then user unplugs external cable while asleep
+        monitor.emit(.systemWillSleep)
+        backend.descriptorsByID[2] = externalDescriptor(online: false)
+        backend.onlineIDs = []
+
+        // Wake up with built-in STILL offline and 0 external monitors connected
+        monitor.emit(.systemDidWake)
+        // Within first 2.0s grace, waits quietly for slow dock
+        scheduler.advance(by: 2.0)
+        #expect(backend.calls.isEmpty)
+
+        // At 2.5s grace expiration, rescues built-in display automatically
+        scheduler.advance(by: 0.6)
+        #expect(backend.calls.count == 1)
+        #expect(backend.calls[0].id == 1 && backend.calls[0].enabled == true)
+        #expect(coordinator.snapshot.status == .standbyNoExternal)
+    }
+
+    @Test("Emergency restore pauses master switch and keeps built-in display online")
+    func emergencyRestorePausesAndRestores() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
+            onlineIDs: [2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+
+        coordinator.triggerEmergencyRestore()
+        #expect(!prefs.isSingleExternalModeEnabled)
+        #expect(coordinator.snapshot.status == .pausedDualScreen(externalCount: 1))
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+
+        // Subsequent events must NOT re-disconnect while paused
+        monitor.emit(.displayTopologyChanged)
+        scheduler.advance(by: 5.0)
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("First-disconnect 15s confirmation rolls back on timeout and persists once confirmed")
+    func firstDisconnectConfirmationRollbackAndConfirm() {
+        let backend = MockDisplayBackend(descriptors: [builtInDescriptor(online: true), externalDescriptor(online: true)])
+        let prefs = makeIsolatedPrefs(confirmedFirst: false)
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        var capturedReply: (@MainActor (Bool) -> Void)?
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler,
+            firstDisconnectConfirmPresenter: { reply in
+                capturedReply = reply
+            }
+        )
+        coordinator.start()
+        scheduler.advance(by: 0.85)
+        #expect(coordinator.snapshot.status == .awaitingConfirmation)
+        #expect(!coordinator.snapshot.topology.isBuiltInOnline)
+
+        // Simulate 15s timeout expiring (confirmed == false) -> must rollback built-in AND pause mode
+        capturedReply?(false)
+        #expect(!prefs.isSingleExternalModeEnabled)
+        #expect(!prefs.hasConfirmedFirstDisconnect)
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+        #expect(coordinator.snapshot.status == .pausedDualScreen(externalCount: 1))
+
+        // User re-enables mode and clicks Keep (confirmed == true)
+        capturedReply = nil
+        coordinator.setSingleExternalModeEnabled(true)
+        scheduler.advance(by: 0.85)
+        #expect(coordinator.snapshot.status == .awaitingConfirmation)
+        capturedReply?(true)
+        #expect(prefs.hasConfirmedFirstDisconnect)
+        #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+    }
+
+    @Test("App termination synchronously restores built-in display before exit")
+    func appWillTerminateRestoresBuiltIn() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
+            onlineIDs: [2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+        coordinator.handleAppWillTerminate()
+
+        #expect(backend.calls.count == 1)
+        #expect(backend.calls[0].id == 1 && backend.calls[0].enabled == true)
+        #expect(!monitor.isRunning)
+    }
+
+    @Test("Publishes typed TransitionReason states without hardcoded localized strings")
+    func typedTransitionReasons() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: true), externalDescriptor(online: true, asleep: true)],
+            onlineIDs: [1, 2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+        #expect(coordinator.snapshot.status == .transitioning(.waitingForExternalSignal))
+
+        backend.descriptorsByID[2] = externalDescriptor(online: true, asleep: false)
+        monitor.emit(.displayTopologyChanged)
+        #expect(coordinator.snapshot.status == .transitioning(.stabilizingBeforeDisconnect))
+
+        scheduler.advance(by: 0.85)
+        #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+
+        // Sleep + unplug + wake triggers waitingForExternalWake during 2.5s grace window
+        monitor.emit(.systemWillSleep)
+        backend.descriptorsByID[2] = externalDescriptor(online: false)
+        backend.onlineIDs = []
+        monitor.emit(.systemDidWake)
+        #expect(coordinator.snapshot.status == .transitioning(.waitingForExternalWake))
+    }
+
+    @Test("External state refresh syncs paused preference and cancels pending stabilize timer")
+    func externalStateRefreshCancelsPendingDisconnect() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: true), externalDescriptor(online: true)],
+            onlineIDs: [1, 2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+        #expect(coordinator.snapshot.status == .transitioning(.stabilizingBeforeDisconnect))
+
+        // Simulate `Unclam --restore` flipping persisted switch while built-in is already online
+        prefs.isSingleExternalModeEnabled = false
+        coordinator.refreshFromExternalStateChange()
+
+        #expect(!coordinator.snapshot.isModeEnabled)
+        #expect(coordinator.snapshot.status == .pausedDualScreen(externalCount: 1))
+
+        // Previously scheduled stabilize timer must stay cancelled
+        scheduler.advance(by: 2.0)
+        #expect(backend.calls.isEmpty)
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+    }
+}
