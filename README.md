@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/WainWong/Unclam/releases">
-      <img src="https://img.shields.io/badge/version-0.2.0-2B50EC?style=flat-square" alt="Version 0.2.0" />
+      <img src="https://img.shields.io/badge/version-0.2.1-2B50EC?style=flat-square" alt="Version 0.2.1" />
     </a>
     <img src="https://img.shields.io/badge/macOS-14%2B-1D3B94?style=flat-square" alt="macOS 14+" />
     <img src="https://img.shields.io/badge/Apple_Silicon-arm64-29B6F6?style=flat-square" alt="Apple Silicon" />
@@ -40,11 +40,24 @@ Traditional macOS clamshell mode forces you to close your MacBook lid, which dis
   2. **Zero-Delay Recovery on Unplug / Power-Off**: Filters out macOS `'unkn'` headless virtual placeholder displays and immediately brings the built-in panel back online when the last physical external display disappears.
   3. **15-Second First-Disconnect Confirmation**: On first disconnect, shows a floating confirmation panel with a countdown bar on the external monitor and automatically rolls back if unconfirmed.
   4. **Zero-Permission Global Rescue Hotkey (`⌃⌥⌘U`) + CLI `--restore`**: Uses Carbon `RegisterEventHotKey` (requires zero Accessibility or Input Monitoring permissions) so pressing `Control + Option + Command + U` immediately restores the built-in display and pauses single-external mode at any time.
-- **Ultra-Lightweight Native AppKit**: Under 400 KB arm64 binary, no Dock icon (`LSUIElement`), zero third-party dependencies, and builds cleanly with macOS Command Line Tools alone (no full `Xcode.app` required).
+- **Ultra-Lightweight Native AppKit**: Under 400 KB arm64 binary, no Dock icon (`LSUIElement`), zero third-party dependencies, native macOS 26+ layered Liquid Glass (`Default` / `Dark` / `Clear`) app icon in Releases, and builds cleanly locally with Command Line Tools alone (no full `Xcode.app` required).
 
 ---
 
-## Build & Install
+## Download & Install
+
+1. Download the latest `Unclam-v*-macos-arm64.zip` from [GitHub Releases](https://github.com/WainWong/Unclam/releases/latest).
+2. Double-click the `.zip` archive to extract `Unclam.app` and drag it into `/Applications`.
+3. Because this free open-source release uses ad-hoc signing (not notarized with a paid Apple Developer ID), macOS Gatekeeper may block the first launch from a browser download. Remove the quarantine attribute once in Terminal, then open Unclam normally:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Unclam.app
+open /Applications/Unclam.app
+```
+
+---
+
+## Build from Source
 
 Requires **macOS 14+** and **Xcode Command Line Tools** (`xcode-select --install`).
 

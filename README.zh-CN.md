@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/WainWong/Unclam/releases">
-      <img src="https://img.shields.io/badge/version-0.2.0-2B50EC?style=flat-square" alt="Version 0.2.0" />
+      <img src="https://img.shields.io/badge/version-0.2.1-2B50EC?style=flat-square" alt="Version 0.2.1" />
     </a>
     <img src="https://img.shields.io/badge/macOS-14%2B-1D3B94?style=flat-square" alt="macOS 14+" />
     <img src="https://img.shields.io/badge/Apple_Silicon-arm64-29B6F6?style=flat-square" alt="Apple Silicon" />
@@ -40,11 +40,24 @@
   2. **拔线 / 关外接屏 0 延迟恢复**：自动识破 macOS `'unkn'` 无头虚拟占位屏，物理外接屏下线瞬间立刻点亮内建屏；
   3. **首次断开 15 秒自动回滚确认窗**：首次生效时在外接屏弹出带倒计时进度条的确认窗，15 秒未确认自动切回双屏；
   4. **免权限全局盲按热键 `⌃⌥⌘U` + CLI `--restore`**：零“辅助功能/键盘监控”权限申请，任何时候按 `Control + Option + Command + U` 立即恢复内建屏并暂停单外接屏模式。
-- **超轻原生 `AppKit`**：约 380 KB arm64 可执行文件，无 Dock 图标（`LSUIElement`），零第三方依赖，仅凭 macOS Command Line Tools 即可编译打包（无需安装完整版 Xcode）。
+- **超轻原生 `AppKit`**：约 380 KB arm64 可执行文件，无 Dock 图标（`LSUIElement`），零第三方依赖；Release 包内置原生分层 Liquid Glass 图标（自动适配 macOS 26+ 默认 / 深色 / 透明玻璃外观），本地编译则仅需 Command Line Tools（无需完整版 Xcode）。
 
 ---
 
-## 构建与安装
+## 下载安装
+
+1. 前往 [GitHub Releases](https://github.com/WainWong/Unclam/releases/latest) 下载最新的 `Unclam-v*-macos-arm64.zip`。
+2. 双击 `.zip` 自动解压出 `Unclam.app`，拖入「应用程序（`/Applications`）」。
+3. 由于本开源项目采用免费本地签名（未购买 Apple 付费公证），从浏览器下载后首次打开会被 macOS Gatekeeper 拦截。在终端执行一次以下命令移除下载隔离标记，即可正常双击打开：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Unclam.app
+open /Applications/Unclam.app
+```
+
+---
+
+## 从源码构建
 
 运行环境要求：**macOS 14+** 与 **Xcode Command Line Tools**（`xcode-select --install`）。
 
