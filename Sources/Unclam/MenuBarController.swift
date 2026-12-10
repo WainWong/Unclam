@@ -87,7 +87,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case .activeSingleExternal:
             return .externalOnly
         case .pausedDualScreen(let count):
-            return count > 0 ? .dualDisplay : .builtInOnly
+            if count > 0 {
+                return snapshot.topology.isBuiltInOnline ? .dualDisplay : .externalOnly
+            }
+            return .builtInOnly
         case .standbyNoExternal:
             return .builtInOnly
         case .awaitingConfirmation, .transitioning:
@@ -161,6 +164,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        coordinator.reconcileOnUserInteraction()
         applySnapshot(coordinator.snapshot)
         launchAtLoginItem.state = launchAtLogin.isEnabled ? .on : .off
     }

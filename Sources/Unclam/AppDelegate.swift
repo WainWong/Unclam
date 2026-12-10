@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let launchAtLogin = LaunchAtLoginManager()
     private var signalSources: [DispatchSourceSignal] = []
     private var externalStateObserver: NSObjectProtocol?
+    private var appNapActivity: NSObjectProtocol?
     private var isDuplicateInstance = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -22,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         installTerminationSignalHandlers()
+        appNapActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Monitor display hotplug and wake events to prevent built-in display lockout"
+        )
 
         let preferences = PreferencesStore()
         let adapter: SkyLightAdapter
@@ -79,6 +84,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let externalStateObserver {
             DistributedNotificationCenter.default().removeObserver(externalStateObserver)
             self.externalStateObserver = nil
+        }
+        if let appNapActivity {
+            ProcessInfo.processInfo.endActivity(appNapActivity)
+            self.appNapActivity = nil
         }
         hotKeyManager?.unregister()
         alertController.dismissSilently()

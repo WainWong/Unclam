@@ -21,7 +21,8 @@ let package = Package(
             name: "UnclamCore",
             linkerSettings: [
                 .linkedFramework("CoreGraphics"),
-                .linkedFramework("AppKit")
+                .linkedFramework("AppKit"),
+                .linkedFramework("IOKit")
             ]
         ),
         .executableTarget(

@@ -268,7 +268,7 @@ struct DisplayCoordinatorTests {
         #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
     }
 
-    @Test("Rescues built-in display after 2.5s grace if external cable was unplugged while Mac was asleep")
+    @Test("Rescues built-in display after 1.8s grace if external cable was unplugged while Mac was asleep")
     func wakeRescueWhenUnpluggedDuringSleep() {
         let backend = MockDisplayBackend(
             descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
@@ -296,12 +296,12 @@ struct DisplayCoordinatorTests {
 
         // Wake up with built-in STILL offline and 0 external monitors connected
         monitor.emit(.systemDidWake)
-        // Within first 2.0s grace, waits quietly for slow dock
-        scheduler.advance(by: 2.0)
+        // Within first 1.5s grace, waits quietly for slow dock
+        scheduler.advance(by: 1.5)
         #expect(backend.calls.isEmpty)
 
-        // At 2.5s grace expiration, rescues built-in display automatically
-        scheduler.advance(by: 0.6)
+        // At 1.8s grace expiration, rescues built-in display automatically
+        scheduler.advance(by: 0.4)
         #expect(backend.calls.count == 1)
         #expect(backend.calls[0].id == 1 && backend.calls[0].enabled == true)
         #expect(coordinator.snapshot.status == .standbyNoExternal)
@@ -472,5 +472,141 @@ struct DisplayCoordinatorTests {
         scheduler.advance(by: 2.0)
         #expect(backend.calls.isEmpty)
         #expect(coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("Regression #1: Lock-screen display sleep + unplug with no topology callback retries across lock and rescues immediately on unlock")
+    func lockScreenUnplugWithoutReconfigRetriesAndRescuesOnUnlock() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
+            onlineIDs: [2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+        #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+
+        // 1. Lock screen puts displays to sleep and switches WindowServer to 'unkn' virtual display 56
+        monitor.emit(.screensDidSleep)
+        backend.descriptorsByID[2] = externalDescriptor(online: false)
+        backend.descriptorsByID[56] = unknPlaceholderDescriptor(id: 56)
+        backend.onlineIDs = [56]
+        backend.skyLightIDs = [56]
+        monitor.emit(.displayTopologyChanged)
+        #expect(backend.calls.isEmpty)
+
+        // 2. User unplugs cables while asleep, then presses Touch ID -> screensDidWake fires WITHOUT displayTopologyChanged,
+        // and WindowServer ignores config changes while lock screen shield is active
+        backend.ignoreEnableMutations = true
+        monitor.emit(.screensDidWake)
+        // Duplicate wake signal from second source must NOT push rescue deadline further out
+        scheduler.advance(by: 0.2)
+        monitor.emit(.screensDidWake)
+
+        scheduler.advance(by: 0.55)
+        #expect(backend.calls.isEmpty) // At +0.75s, still inside 0.8s screen-wake grace
+
+        // At +0.85s, first rescue attempt runs (2 attempts) and fails verification -> enters error + schedules retry
+        scheduler.advance(by: 0.1)
+        #expect(backend.calls.count == 2)
+        if case .error = coordinator.snapshot.status {
+            // Expected transient error while locked
+        } else {
+            Issue.record("Expected .error status while lock screen blocks restore, got \(coordinator.snapshot.status)")
+        }
+
+        // 3. Touch ID unlocks session 0.3s later -> immediately retries at 0ms delay and lights built-in screen!
+        scheduler.advance(by: 0.3)
+        backend.ignoreEnableMutations = false
+        monitor.emit(.sessionUnlocked)
+
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+        #expect(coordinator.snapshot.status == .standbyNoExternal)
+    }
+
+    @Test("Regression #2: Paused dual-screen mode un-wedges online-but-inactive built-in panel on open lid while respecting closed clamshell")
+    func pausedModeUnwedgesOnlineInactiveBuiltInAndRespectsClamshell() {
+        let wedgedBuiltIn = DisplayDescriptor(
+            id: 1,
+            isBuiltIn: true,
+            isOnline: true,
+            isActive: false,
+            isAsleep: false,
+            vendorID: 0x610,
+            modelID: 0xa061,
+            width: 1512,
+            height: 982
+        )
+        let backend = MockDisplayBackend(
+            descriptors: [wedgedBuiltIn, externalDescriptor(online: true)],
+            onlineIDs: [1, 2],
+            skyLightIDs: [1, 2]
+        )
+        backend.requiresOffBeforeOnForWedgedDisplay = true
+        let prefs = makeIsolatedPrefs()
+        prefs.isSingleExternalModeEnabled = false
+
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        // Case A: Physical lid is genuinely closed -> must NOT force-enable closed internal screen
+        backend.clamshellClosed = true
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+        #expect(backend.calls.isEmpty)
+        #expect(!coordinator.snapshot.topology.isBuiltInOnline)
+        #expect(coordinator.snapshot.status == .pausedDualScreen(externalCount: 1))
+
+        // Case B: User opens lid (or wakes with open lid) -> immediately un-wedges via off->on cycle!
+        backend.clamshellClosed = false
+        monitor.emit(.clamshellStateChanged)
+
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+        #expect(coordinator.snapshot.status == .pausedDualScreen(externalCount: 1))
+        #expect(backend.calls.map(\.enabled) == [true, false, true])
+    }
+
+    @Test("Manual toggle and user interaction clear stale sleep state instead of deadlocking")
+    func userActionClearsStaleSleepFlag() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
+            onlineIDs: [2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+
+        // Simulate screensDidSleep with missed wake notification
+        monitor.emit(.screensDidSleep)
+
+        // User manually pauses single-external mode from menu bar -> must NOT be blocked by stale sleep flag!
+        coordinator.setSingleExternalModeEnabled(false)
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+        #expect(coordinator.snapshot.status == .pausedDualScreen(externalCount: 1))
     }
 }

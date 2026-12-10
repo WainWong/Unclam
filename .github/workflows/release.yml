@@ -80,10 +80,10 @@ jobs:
           ## Unclam
 
           ### Highlights
-          - Native layered `Assets.car` app icon compiled with Xcode 26 (`Default`, `Dark`, and `Clear` Liquid Glass appearances on macOS 26+, with lossless `AppIcon.icns` fallback for macOS 14/15).
-          - Custom `20×18pt` pure-vector menu-bar icons synchronized with Unclam's brand geometry.
-          - Bilingual `English` & `简体中文` interface with live external display name detection.
-          - Auto Layout 15-second first-disconnect confirmation window and live CLI `--restore` menu-bar sync.
+          - **Sleep / Lock-Screen Unplug & Wake Rescue**: Added kernel-level `IOKit` display power (`IODisplayWrangler`), screen-unlock (`com.apple.screenIsUnlocked`), and App Nap prevention guards with asynchronous retry recovery so unplugging external cables during display sleep reliably restores the built-in screen within `<1s` of wake or immediately upon unlock.
+          - **Online-But-Inactive Panel Un-Wedging & Clamshell Guard**: Requires active desktop rendering (`isOnline && (isActive || isInMirrorSet)`), automatically cycles `off → on` if `WindowServer` leaves an open-lid built-in panel inactive after a sleep/hotplug race, and respects physical closed-lid clamshell state (`AppleClamshellState`).
+          - **Zero-Disk Unified Diagnostics**: Added lightweight `os.Logger` telemetry under subsystem `com.unclam.app`.
+          - **Native macOS 26+ Liquid Glass Icon**: Layered `Assets.car` app icon (`Default`, `Dark`, and `Clear` appearances) with lossless `AppIcon.icns` fallback for macOS 14/15.
 
           ### Installation / 安装说明
           1. Download and double-click the `.zip` archive to extract `Unclam.app`, then move it into `/Applications`.
@@ -94,8 +94,14 @@ jobs:
              Then open `Unclam.app` normally.
           EOF
 
+          PRERELEASE_FLAG=()
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+
           gh release create "${TAG}" \
             "${ZIP_PATH}" \
             "dist/SHA256SUMS.txt" \
             --title "Unclam ${TAG}" \
-            --notes-file dist/release-notes.md
+            --notes-file dist/release-notes.md \
+            "${PRERELEASE_FLAG[@]}"

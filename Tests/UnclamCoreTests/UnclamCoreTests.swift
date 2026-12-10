@@ -7,6 +7,9 @@ final class MockDisplayBackend: LowLevelDisplayBackend, @unchecked Sendable {
     var descriptorsByID: [UInt32: DisplayDescriptor]
     var onlineIDs: [UInt32]
     var skyLightIDs: [UInt32]
+    var clamshellClosed = false
+    var requiresOffBeforeOnForWedgedDisplay = false
+    var ignoreEnableMutations = false
     var queuedResults: [Result<Void, DisplayOperationError>] = []
     private(set) var calls: [(id: UInt32, enabled: Bool)] = []
     private(set) var waitCalls: [TimeInterval] = []
@@ -27,6 +30,10 @@ final class MockDisplayBackend: LowLevelDisplayBackend, @unchecked Sendable {
 
     func listAllSkyLightDisplayIDs() throws -> [UInt32] {
         skyLightIDs
+    }
+
+    func isClamshellClosed() -> Bool {
+        clamshellClosed
     }
 
     func describeDisplay(id: UInt32) -> DisplayDescriptor {
@@ -52,7 +59,14 @@ final class MockDisplayBackend: LowLevelDisplayBackend, @unchecked Sendable {
                 return next
             }
         }
+        if ignoreEnableMutations {
+            return .success(())
+        }
         if let old = descriptorsByID[id] {
+            if enabled && requiresOffBeforeOnForWedgedDisplay && old.isOnline && !old.isActive {
+                // Simulate WindowServer treating `enabled: true` as a no-op until cycled `false -> true`.
+                return .success(())
+            }
             let updated = DisplayDescriptor(
                 id: old.id,
                 isBuiltIn: old.isBuiltIn,
@@ -291,5 +305,88 @@ struct UnclamCoreTests {
 
         prefs.lastKnownBuiltInDisplayID = DisplayDescriptor.invalidSentinel
         #expect(prefs.lastKnownBuiltInDisplayID == nil)
+    }
+
+    @Test("Treats online-but-inactive non-mirrored panels as unlit while keeping online slot flag for disconnect")
+    func onlineButInactiveNonMirroredSemantics() {
+        let wedgedBuiltIn = DisplayDescriptor(
+            id: 1,
+            isBuiltIn: true,
+            isOnline: true,
+            isActive: false,
+            isAsleep: false,
+            isInMirrorSet: false,
+            vendorID: 0x610,
+            modelID: 0xa061
+        )
+        let wedgedExternal = DisplayDescriptor(
+            id: 2,
+            isBuiltIn: false,
+            isOnline: true,
+            isActive: false,
+            isAsleep: false,
+            isInMirrorSet: false,
+            vendorID: 0x5e3,
+            modelID: 0x2790
+        )
+        let topology = DisplayTopology(displays: [wedgedBuiltIn, wedgedExternal])
+        #expect(!topology.isBuiltInOnline)
+        #expect(topology.hasOnlineBuiltInSlot)
+        #expect(!topology.hasOnlineExternalDisplay)
+        #expect(!topology.canSafelyDisconnectBuiltIn)
+    }
+
+    @Test("Un-wedges online-but-inactive built-in panel by automatically cycling off then on")
+    func unwedgesOnlineButInactiveBuiltInViaOffOnCycle() throws {
+        let wedgedBuiltIn = DisplayDescriptor(
+            id: 1,
+            isBuiltIn: true,
+            isOnline: true,
+            isActive: false,
+            isAsleep: false,
+            vendorID: 0x610,
+            modelID: 0xa061
+        )
+        let backend = MockDisplayBackend(
+            descriptors: [wedgedBuiltIn],
+            onlineIDs: [1],
+            skyLightIDs: [1]
+        )
+        backend.requiresOffBeforeOnForWedgedDisplay = true
+        let adapter = SkyLightAdapter(backend: backend, preferences: makeIsolatedPreferences())
+
+        let restoredID = try adapter.restoreBuiltIn(maxAttempts: 2)
+        #expect(restoredID == 1)
+        // Attempt 1: enabled=true (no-op); Attempt 2: enabled=false then enabled=true -> active!
+        #expect(backend.calls.count == 3)
+        #expect(backend.calls[0].enabled == true)
+        #expect(backend.calls[1].enabled == false)
+        #expect(backend.calls[2].enabled == true)
+        #expect(adapter.captureTopology().isBuiltInOnline)
+    }
+
+    @Test("Throws restoreVerificationFailed instead of false-positive success when panel stays offline")
+    func rejectsSilentRestoreFailure() {
+        let offlineBuiltIn = DisplayDescriptor(
+            id: 1,
+            isBuiltIn: true,
+            isOnline: false,
+            isActive: false,
+            isAsleep: false,
+            vendorID: 0x610,
+            modelID: 0xa061
+        )
+        let backend = MockDisplayBackend(
+            descriptors: [offlineBuiltIn],
+            onlineIDs: [],
+            skyLightIDs: [1]
+        )
+        backend.ignoreEnableMutations = true
+        let adapter = SkyLightAdapter(backend: backend, preferences: makeIsolatedPreferences())
+
+        #expect(throws: DisplayOperationError.restoreVerificationFailed(id: 1)) {
+            try adapter.restoreBuiltIn(maxAttempts: 2)
+        }
+        #expect(!adapter.captureTopology().isBuiltInOnline)
     }
 }

@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import IOKit
 
 /// High-level system hardware and power lifecycle events consumed by `DisplayCoordinator`.
 public enum SystemEvent: Equatable, Sendable {
@@ -9,6 +10,8 @@ public enum SystemEvent: Equatable, Sendable {
     case screensDidWake
     case systemWillSleep
     case systemDidWake
+    case sessionUnlocked
+    case clamshellStateChanged
 }
 
 @MainActor
@@ -17,71 +20,234 @@ public protocol SystemEventMonitoring: AnyObject {
     func stop()
 }
 
-/// Production monitor bridging CoreGraphics display reconfiguration callbacks and
-/// `NSWorkspace` screen/system sleep-wake notifications onto `@MainActor`.
+/// Production monitor bridging CoreGraphics display reconfiguration callbacks,
+/// `NSWorkspace` sleep/wake/session notifications, `DistributedNotificationCenter` screen unlock,
+/// and kernel `IOKit` (`IODisplayWrangler` & `IOPMrootDomain`) signals onto `@MainActor`.
 @MainActor
-public final class MacSystemEventMonitor: SystemEventMonitoring {
+public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
+    private static let screenUnlockedNotification = Notification.Name("com.apple.screenIsUnlocked")
+    /// `iokit_common_msg(0x210)` (`kIOMessageDeviceWillPowerOff`)
+    private static let ioMessageDeviceWillPowerOff: UInt32 = 0xE000_0210
+    /// `iokit_common_msg(0x230)` (`kIOMessageDeviceHasPoweredOn`)
+    private static let ioMessageDeviceHasPoweredOn: UInt32 = 0xE000_0230
+
     private var eventHandler: (@MainActor (SystemEvent) -> Void)?
     private var workspaceObservers: [NSObjectProtocol] = []
-    private var isCallbackRegistered = false
+    private var isDisplayCallbackRegistered = false
+    private var isDistributedObserverRegistered = false
+    private var ioNotificationPort: IONotificationPortRef?
+    private var displayWranglerNotification: io_object_t = IO_OBJECT_NULL
+    private var rootDomainNotification: io_object_t = IO_OBJECT_NULL
+    private var lastKnownClamshellClosed: Bool?
 
-    public init() {}
+    public override init() {
+        super.init()
+    }
 
     public func start(handler: @escaping @MainActor (SystemEvent) -> Void) {
         stop()
         self.eventHandler = handler
+        self.lastKnownClamshellClosed = SystemSkyLightBackend.querySystemClamshellClosed()
 
         registerDisplayCallback()
         registerWorkspaceNotifications()
+        registerDistributedUnlockNotification()
+        registerIOKitNotifications()
     }
 
     public func stop() {
+        unregisterIOKitNotifications()
+        unregisterDistributedUnlockNotification()
         unregisterDisplayCallback()
+
         let center = NSWorkspace.shared.notificationCenter
         for observer in workspaceObservers {
             center.removeObserver(observer)
         }
         workspaceObservers.removeAll()
+        lastKnownClamshellClosed = nil
         eventHandler = nil
     }
 
-    private func emit(_ event: SystemEvent) {
+    private func emit(_ event: SystemEvent, source: String) {
+        UnclamLogger.events.info("Event \(String(describing: event), privacy: .public) via \(source, privacy: .public)")
         eventHandler?(event)
     }
 
     private func registerWorkspaceNotifications() {
         let center = NSWorkspace.shared.notificationCenter
-        let mappings: [(Notification.Name, SystemEvent)] = [
-            (NSWorkspace.screensDidSleepNotification, .screensDidSleep),
-            (NSWorkspace.screensDidWakeNotification, .screensDidWake),
-            (NSWorkspace.willSleepNotification, .systemWillSleep),
-            (NSWorkspace.didWakeNotification, .systemDidWake)
+        let mappings: [(Notification.Name, SystemEvent, String)] = [
+            (NSWorkspace.screensDidSleepNotification, .screensDidSleep, "NSWorkspace.screensDidSleep"),
+            (NSWorkspace.screensDidWakeNotification, .screensDidWake, "NSWorkspace.screensDidWake"),
+            (NSWorkspace.willSleepNotification, .systemWillSleep, "NSWorkspace.willSleep"),
+            (NSWorkspace.didWakeNotification, .systemDidWake, "NSWorkspace.didWake"),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionUnlocked, "NSWorkspace.sessionDidBecomeActive")
         ]
 
-        for (name, event) in mappings {
+        for (name, event, label) in mappings {
             let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.emit(event)
+                    self?.emit(event, source: label)
                 }
             }
             workspaceObservers.append(token)
         }
     }
 
+    private func registerDistributedUnlockNotification() {
+        guard !isDistributedObserverRegistered else { return }
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(handleDistributedScreenUnlocked(_:)),
+            name: Self.screenUnlockedNotification,
+            object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
+        isDistributedObserverRegistered = true
+    }
+
+    private func unregisterDistributedUnlockNotification() {
+        guard isDistributedObserverRegistered else { return }
+        DistributedNotificationCenter.default().removeObserver(
+            self,
+            name: Self.screenUnlockedNotification,
+            object: nil
+        )
+        isDistributedObserverRegistered = false
+    }
+
+    @objc private func handleDistributedScreenUnlocked(_ notification: Notification) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.emit(.sessionUnlocked, source: "com.apple.screenIsUnlocked")
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.emit(.sessionUnlocked, source: "com.apple.screenIsUnlocked")
+                }
+            }
+        }
+    }
+
     private func registerDisplayCallback() {
-        guard !isCallbackRegistered else { return }
+        guard !isDisplayCallbackRegistered else { return }
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
         let err = CGDisplayRegisterReconfigurationCallback(Self.reconfigurationTrampoline, userInfo)
         if err == .success {
-            isCallbackRegistered = true
+            isDisplayCallbackRegistered = true
         }
     }
 
     private func unregisterDisplayCallback() {
-        guard isCallbackRegistered else { return }
+        guard isDisplayCallbackRegistered else { return }
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
         CGDisplayRemoveReconfigurationCallback(Self.reconfigurationTrampoline, userInfo)
-        isCallbackRegistered = false
+        isDisplayCallbackRegistered = false
+    }
+
+    private func registerIOKitNotifications() {
+        guard ioNotificationPort == nil else { return }
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else {
+            UnclamLogger.events.error("IONotificationPortCreate returned nil")
+            return
+        }
+        IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
+        self.ioNotificationPort = port
+
+        let refCon = Unmanaged.passUnretained(self).toOpaque()
+
+        // 1. Kernel display power state (`Display is turned off` / `Display is turned on`)
+        let wrangler = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IODisplayWrangler"))
+        if wrangler != IO_OBJECT_NULL {
+            var notif: io_object_t = IO_OBJECT_NULL
+            let kr = IOServiceAddInterestNotification(
+                port,
+                wrangler,
+                kIOGeneralInterest,
+                Self.displayWranglerTrampoline,
+                refCon,
+                &notif
+            )
+            IOObjectRelease(wrangler)
+            if kr == KERN_SUCCESS {
+                self.displayWranglerNotification = notif
+            } else {
+                UnclamLogger.events.error("IODisplayWrangler interest registration failed (kr=\(kr))")
+            }
+        }
+
+        // 2. Physical lid clamshell sensor (`AppleClamshellState` on `IOPMrootDomain`)
+        let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        if rootDomain != IO_OBJECT_NULL {
+            var notif: io_object_t = IO_OBJECT_NULL
+            let kr = IOServiceAddInterestNotification(
+                port,
+                rootDomain,
+                kIOGeneralInterest,
+                Self.rootDomainTrampoline,
+                refCon,
+                &notif
+            )
+            IOObjectRelease(rootDomain)
+            if kr == KERN_SUCCESS {
+                self.rootDomainNotification = notif
+            } else {
+                UnclamLogger.events.error("IOPMrootDomain interest registration failed (kr=\(kr))")
+            }
+        }
+    }
+
+    private func unregisterIOKitNotifications() {
+        if displayWranglerNotification != IO_OBJECT_NULL {
+            IOObjectRelease(displayWranglerNotification)
+            displayWranglerNotification = IO_OBJECT_NULL
+        }
+        if rootDomainNotification != IO_OBJECT_NULL {
+            IOObjectRelease(rootDomainNotification)
+            rootDomainNotification = IO_OBJECT_NULL
+        }
+        if let port = ioNotificationPort {
+            IONotificationPortDestroy(port)
+            ioNotificationPort = nil
+        }
+    }
+
+    private func handleClamshellCheckFromIOKit() {
+        guard ioNotificationPort != nil else { return }
+        let currentClosed = SystemSkyLightBackend.querySystemClamshellClosed()
+        if lastKnownClamshellClosed != currentClosed {
+            lastKnownClamshellClosed = currentClosed
+            emit(.clamshellStateChanged, source: "IOPMrootDomain(clamshellClosed=\(currentClosed))")
+        }
+    }
+
+    private static let displayWranglerTrampoline: IOServiceInterestCallback = { refCon, _, messageType, _ in
+        guard let refCon else { return }
+        let monitorAddr = Int(bitPattern: refCon)
+        MainActor.assumeIsolated {
+            guard let ptr = UnsafeMutableRawPointer(bitPattern: monitorAddr) else { return }
+            let monitor = Unmanaged<MacSystemEventMonitor>.fromOpaque(ptr).takeUnretainedValue()
+            guard monitor.ioNotificationPort != nil else { return }
+            switch messageType {
+            case MacSystemEventMonitor.ioMessageDeviceWillPowerOff:
+                monitor.emit(.screensDidSleep, source: "IODisplayWrangler.WillPowerOff")
+            case MacSystemEventMonitor.ioMessageDeviceHasPoweredOn:
+                monitor.emit(.screensDidWake, source: "IODisplayWrangler.HasPoweredOn")
+            default:
+                break
+            }
+        }
+    }
+
+    private static let rootDomainTrampoline: IOServiceInterestCallback = { refCon, _, _, _ in
+        guard let refCon else { return }
+        let monitorAddr = Int(bitPattern: refCon)
+        MainActor.assumeIsolated {
+            guard let ptr = UnsafeMutableRawPointer(bitPattern: monitorAddr) else { return }
+            let monitor = Unmanaged<MacSystemEventMonitor>.fromOpaque(ptr).takeUnretainedValue()
+            monitor.handleClamshellCheckFromIOKit()
+        }
     }
 
     private static let reconfigurationTrampoline: CGDisplayReconfigurationCallBack = { _, flags, userInfo in
@@ -92,8 +258,8 @@ public final class MacSystemEventMonitor: SystemEventMonitoring {
             MainActor.assumeIsolated {
                 guard let ptr = UnsafeMutableRawPointer(bitPattern: monitorAddr) else { return }
                 let monitor = Unmanaged<MacSystemEventMonitor>.fromOpaque(ptr).takeUnretainedValue()
-                guard monitor.isCallbackRegistered else { return }
-                monitor.emit(.displayTopologyChanged)
+                guard monitor.isDisplayCallbackRegistered else { return }
+                monitor.emit(.displayTopologyChanged, source: "CGDisplayReconfigurationCallback")
             }
         }
     }

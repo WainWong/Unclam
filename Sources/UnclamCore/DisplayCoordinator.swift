@@ -1,26 +1,42 @@
 import Foundation
 
-/// Timing thresholds governing wake handshake grace periods and disconnect stabilization.
+/// Timing thresholds governing wake handshake grace periods, disconnect stabilization, and rescue retries.
 public struct CoordinatorTimingConfig: Equatable, Sendable {
     /// Delay to confirm an external display stays steadily online before disconnecting built-in screen.
     public var externalStabilizeDelay: TimeInterval
     /// Total post-wake observation window for slow-handshaking USB-C / DP external monitors.
     public var wakeObservationWindow: TimeInterval
-    /// Grace window on wake when built-in is still offline before assuming cable was unplugged during sleep.
+    /// Grace window on full system wake (`systemDidWake`) before assuming external cable was unplugged during sleep.
     public var wakeOfflineRescueDelay: TimeInterval
+    /// Shorter grace window on display-only wake (`screensDidWake`) so unplugged wake lights up under 1s.
+    public var screenWakeOfflineRescueDelay: TimeInterval
     /// Periodic re-check interval used strictly inside `wakeObservationWindow`.
     public var wakePollInterval: TimeInterval
+    /// Backoff interval between automatic asynchronous built-in restore retries.
+    public var restoreRetryInterval: TimeInterval
+    /// Maximum automatic asynchronous restore retries per wake/unlock recovery cycle.
+    public var maxRestoreRetryCount: Int
+    /// In-transaction hardware attempts per coordinator restore tick (kept small so `@MainActor` stays responsive).
+    public var coordinatorRestoreMaxAttempts: Int
 
     public init(
         externalStabilizeDelay: TimeInterval = 0.8,
         wakeObservationWindow: TimeInterval = 5.0,
-        wakeOfflineRescueDelay: TimeInterval = 2.5,
-        wakePollInterval: TimeInterval = 1.0
+        wakeOfflineRescueDelay: TimeInterval = 1.8,
+        screenWakeOfflineRescueDelay: TimeInterval = 0.8,
+        wakePollInterval: TimeInterval = 1.0,
+        restoreRetryInterval: TimeInterval = 1.0,
+        maxRestoreRetryCount: Int = 8,
+        coordinatorRestoreMaxAttempts: Int = 2
     ) {
         self.externalStabilizeDelay = externalStabilizeDelay
         self.wakeObservationWindow = wakeObservationWindow
         self.wakeOfflineRescueDelay = wakeOfflineRescueDelay
+        self.screenWakeOfflineRescueDelay = screenWakeOfflineRescueDelay
         self.wakePollInterval = wakePollInterval
+        self.restoreRetryInterval = restoreRetryInterval
+        self.maxRestoreRetryCount = maxRestoreRetryCount
+        self.coordinatorRestoreMaxAttempts = coordinatorRestoreMaxAttempts
     }
 }
 
@@ -72,16 +88,23 @@ public final class DisplayCoordinator {
 
     private var isStarted = false
     private var isTerminating = false
-    private var isSystemAsleep = false
+    private var areScreensAsleep = false
+    private var isSystemSleeping = false
     private var isTransitioning = false
     private var needsPostTransitionReconcile = false
 
     private var pendingDisconnectTimer: CancellableTimer?
     private var wakeOfflineRescueTimer: CancellableTimer?
     private var wakePollTimer: CancellableTimer?
+    private var restoreRetryTimer: CancellableTimer?
+    private var restoreRetryCount = 0
     private var wakeWindowDeadline: Date?
     private var wakeOfflineRescueDeadline: Date?
     private var pendingConfirmationToken: UUID?
+
+    private var isAsleep: Bool {
+        areScreensAsleep || isSystemSleeping
+    }
 
     public init(
         hardware: DisplayHardwareControlling,
@@ -118,7 +141,7 @@ public final class DisplayCoordinator {
             self?.handleSystemEvent(event)
         }
 
-        // Boot self-heal & initial state alignment
+        UnclamLogger.coordinator.info("DisplayCoordinator started (modeEnabled=\(self.preferences.isSingleExternalModeEnabled))")
         reconcile()
     }
 
@@ -133,6 +156,7 @@ public final class DisplayCoordinator {
     /// Toggles the single master switch (`ON` = single external monitor mode, `OFF` = paused dual-screen mode).
     public func setSingleExternalModeEnabled(_ enabled: Bool) {
         guard !isTerminating else { return }
+        clearSleepBlockingForUserAction(reason: "setSingleExternalModeEnabled(\(enabled))")
         preferences.isSingleExternalModeEnabled = enabled
         if !enabled {
             cancelAllTimers()
@@ -141,22 +165,33 @@ public final class DisplayCoordinator {
         reconcile()
     }
 
-    /// Triggered by global emergency rescue shortcut (`⌃⌥⌘U`): pauses single-screen mode and immediately restores built-in panel.
+    /// Triggered by global emergency rescue shortcut (`⌃⌥⌘U`) or menu action: pauses single-screen mode and restores built-in panel.
     public func triggerEmergencyRestore() {
         guard !isTerminating else { return }
+        clearSleepBlockingForUserAction(reason: "triggerEmergencyRestore")
         cancelAllTimers()
         pendingConfirmationToken = nil
         preferences.isSingleExternalModeEnabled = false
-        _ = performRestore()
+        _ = performRestore(maxAttempts: 6)
         reconcile()
     }
 
     /// Re-reads persisted preferences and live display topology after an out-of-process state change (such as `Unclam --restore`).
     public func refreshFromExternalStateChange() {
         guard !isTerminating else { return }
+        clearSleepBlockingForUserAction(reason: "refreshFromExternalStateChange")
         if !preferences.isSingleExternalModeEnabled {
             cancelAllTimers()
             pendingConfirmationToken = nil
+        }
+        reconcile()
+    }
+
+    /// Invoked when the user actively opens the menu bar dropdown so stale sleep flags or wedged panels self-heal immediately.
+    public func reconcileOnUserInteraction() {
+        guard !isTerminating, !isTransitioning else { return }
+        if isAsleep {
+            clearSleepBlockingForUserAction(reason: "menuWillOpen")
         }
         reconcile()
     }
@@ -169,7 +204,7 @@ public final class DisplayCoordinator {
         eventMonitor.stop()
 
         let current = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
-        if !current.isBuiltInOnline {
+        if !current.isBuiltInOnline && !current.isClamshellClosed {
             _ = try? hardware.restoreBuiltIn(
                 cachedBuiltInID: preferences.lastKnownBuiltInDisplayID,
                 maxAttempts: 6
@@ -180,35 +215,106 @@ public final class DisplayCoordinator {
     public func handleSystemEvent(_ event: SystemEvent) {
         guard !isTerminating else { return }
         switch event {
-        case .screensDidSleep, .systemWillSleep:
-            isSystemAsleep = true
-            // Do not trigger display transactions while asleep, avoiding spurious screen wake loops.
+        case .screensDidSleep:
+            if !areScreensAsleep {
+                UnclamLogger.coordinator.info("Screens entered sleep; suppressing display transactions")
+            }
+            areScreensAsleep = true
             cancelAllTimers()
 
-        case .screensDidWake, .systemDidWake:
-            isSystemAsleep = false
-            beginWakeObservationWindow()
+        case .systemWillSleep:
+            UnclamLogger.coordinator.info("System entering sleep; suppressing display transactions")
+            isSystemSleeping = true
+            areScreensAsleep = true
+            cancelAllTimers()
+
+        case .screensDidWake:
+            let wasAsleep = isAsleep
+            let wasSystemSleeping = isSystemSleeping
+            areScreensAsleep = false
+            isSystemSleeping = false
+            if wasAsleep {
+                restoreRetryCount = 0
+                UnclamLogger.coordinator.info("Screens woke (fromSystemSleep=\(wasSystemSleeping))")
+            }
+            let rescueDelay = wasSystemSleeping ? timing.wakeOfflineRescueDelay : timing.screenWakeOfflineRescueDelay
+            beginWakeObservationWindow(
+                rescueDelay: rescueDelay,
+                preserveExistingRescueDeadline: !wasAsleep
+            )
             reconcile()
 
-        case .displayTopologyChanged:
+        case .systemDidWake:
+            let wasAsleep = isAsleep
+            areScreensAsleep = false
+            isSystemSleeping = false
+            if wasAsleep {
+                restoreRetryCount = 0
+                UnclamLogger.coordinator.info("System woke from sleep")
+            }
+            beginWakeObservationWindow(
+                rescueDelay: timing.wakeOfflineRescueDelay,
+                preserveExistingRescueDeadline: !wasAsleep
+            )
+            reconcile()
+
+        case .sessionUnlocked:
+            UnclamLogger.coordinator.info("Session unlocked/activated; clearing wake delays for immediate reconciliation")
+            areScreensAsleep = false
+            isSystemSleeping = false
+            restoreRetryCount = 0
+            cancelRestoreRetry()
+            wakeOfflineRescueTimer?.cancel()
+            wakeOfflineRescueTimer = nil
+            wakeOfflineRescueDeadline = nil
+            reconcile()
+
+        case .displayTopologyChanged, .clamshellStateChanged:
             reconcile()
         }
     }
 
-    private func beginWakeObservationWindow() {
+    private func clearSleepBlockingForUserAction(reason: String) {
+        if isAsleep {
+            UnclamLogger.coordinator.notice("Clearing sleep flag due to user action: \(reason)")
+        }
+        areScreensAsleep = false
+        isSystemSleeping = false
+        restoreRetryCount = 0
+        cancelRestoreRetry()
+    }
+
+    private func beginWakeObservationWindow(
+        rescueDelay: TimeInterval,
+        preserveExistingRescueDeadline: Bool
+    ) {
         let now = scheduler.now
         wakeWindowDeadline = now.addingTimeInterval(timing.wakeObservationWindow)
 
         let topology = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
-        if preferences.isSingleExternalModeEnabled && !topology.isBuiltInOnline && !topology.hasOnlineExternalDisplay {
-            // Built-in stayed offline across sleep; allow slow USB-C/DP dock a brief grace period before rescuing built-in.
-            wakeOfflineRescueDeadline = now.addingTimeInterval(timing.wakeOfflineRescueDelay)
-            wakeOfflineRescueTimer?.cancel()
-            wakeOfflineRescueTimer = scheduler.schedule(after: timing.wakeOfflineRescueDelay) { [weak self] in
-                guard let self else { return }
-                self.wakeOfflineRescueTimer = nil
-                self.wakeOfflineRescueDeadline = nil
-                self.reconcile()
+        if preferences.isSingleExternalModeEnabled
+            && !topology.isBuiltInOnline
+            && !topology.hasOnlineExternalDisplay
+            && !topology.isClamshellClosed
+        {
+            let hasActiveDeadline = preserveExistingRescueDeadline
+                && (wakeOfflineRescueDeadline.map { now < $0 } ?? false)
+            if !hasActiveDeadline {
+                let clampedDelay = max(0, rescueDelay)
+                if clampedDelay == 0 {
+                    wakeOfflineRescueTimer?.cancel()
+                    wakeOfflineRescueTimer = nil
+                    wakeOfflineRescueDeadline = nil
+                } else {
+                    wakeOfflineRescueDeadline = now.addingTimeInterval(clampedDelay)
+                    wakeOfflineRescueTimer?.cancel()
+                    wakeOfflineRescueTimer = scheduler.schedule(after: clampedDelay) { [weak self] in
+                        guard let self else { return }
+                        self.wakeOfflineRescueTimer = nil
+                        self.wakeOfflineRescueDeadline = nil
+                        self.reconcile()
+                    }
+                }
             }
         }
 
@@ -218,7 +324,7 @@ public final class DisplayCoordinator {
     private func scheduleNextWakePollIfNeeded() {
         wakePollTimer?.cancel()
         wakePollTimer = nil
-        guard !isSystemAsleep, let deadline = wakeWindowDeadline, scheduler.now < deadline else {
+        guard !isAsleep, let deadline = wakeWindowDeadline, scheduler.now < deadline else {
             wakeWindowDeadline = nil
             return
         }
@@ -236,25 +342,37 @@ public final class DisplayCoordinator {
             needsPostTransitionReconcile = true
             return
         }
-        guard !isSystemAsleep else { return }
+        guard !isAsleep else { return }
 
         let topology = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
         let modeEnabled = preferences.isSingleExternalModeEnabled
 
-        // 1. Master switch PAUSED -> ensure built-in display is online immediately.
+        // 1. Master switch PAUSED -> ensure built-in display is online & rendered (unless physically closed in clamshell with external screen).
         if !modeEnabled {
             pendingDisconnectTimer?.cancel()
             pendingDisconnectTimer = nil
             pendingConfirmationToken = nil
 
+            let shouldKeepClamshellOff = topology.isClamshellClosed && topology.hasOnlineExternalDisplay
             var finalTopology = topology
-            if !topology.isBuiltInOnline {
-                if let err = performRestore() {
-                    publish(isModeEnabled: false, status: .error(err.localizedDescription), topology: hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID))
+            if !topology.isBuiltInOnline && !shouldKeepClamshellOff {
+                if restoreRetryTimer != nil {
                     return
                 }
+                if let err = performRestore(maxAttempts: timing.coordinatorRestoreMaxAttempts) {
+                    let latest = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
+                    publish(isModeEnabled: false, status: .error(err.localizedDescription), topology: latest)
+                    scheduleRestoreRetryIfNeeded()
+                    return
+                }
+                cancelRestoreRetry()
+                restoreRetryCount = 0
                 finalTopology = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
+            } else {
+                cancelRestoreRetry()
+                restoreRetryCount = 0
             }
+
             publish(
                 isModeEnabled: false,
                 status: .pausedDualScreen(externalCount: finalTopology.onlineExternalDisplays.count),
@@ -263,13 +381,13 @@ public final class DisplayCoordinator {
             return
         }
 
-        // 2. Master switch ON, but NO real physical external display is online.
+        // 2. Master switch ON, but NO rendered physical external display is online.
         if !topology.hasOnlineExternalDisplay {
             pendingDisconnectTimer?.cancel()
             pendingDisconnectTimer = nil
             pendingConfirmationToken = nil
 
-            if !topology.isBuiltInOnline {
+            if !topology.isBuiltInOnline && !topology.isClamshellClosed {
                 if let rescueDeadline = wakeOfflineRescueDeadline, scheduler.now < rescueDeadline {
                     publish(
                         isModeEnabled: true,
@@ -278,26 +396,37 @@ public final class DisplayCoordinator {
                     )
                     return
                 }
-                if let err = performRestore() {
-                    publish(isModeEnabled: true, status: .error(err.localizedDescription), topology: hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID))
+                if restoreRetryTimer != nil {
                     return
                 }
+                if let err = performRestore(maxAttempts: timing.coordinatorRestoreMaxAttempts) {
+                    let latest = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
+                    publish(isModeEnabled: true, status: .error(err.localizedDescription), topology: latest)
+                    scheduleRestoreRetryIfNeeded()
+                    return
+                }
+                cancelRestoreRetry()
+                restoreRetryCount = 0
                 let restoredTopology = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
                 publish(isModeEnabled: true, status: .standbyNoExternal, topology: restoredTopology)
                 return
             }
 
+            cancelRestoreRetry()
+            restoreRetryCount = 0
             publish(isModeEnabled: true, status: .standbyNoExternal, topology: topology)
             return
         }
 
-        // 3. Master switch ON and >= 1 physical external display is online.
+        // 3. Master switch ON and >= 1 rendered physical external display is online.
         wakeOfflineRescueTimer?.cancel()
         wakeOfflineRescueTimer = nil
         wakeOfflineRescueDeadline = nil
+        cancelRestoreRetry()
+        restoreRetryCount = 0
 
         let externalCount = topology.onlineExternalDisplays.count
-        if !topology.isBuiltInOnline {
+        if !topology.hasOnlineBuiltInSlot {
             pendingDisconnectTimer?.cancel()
             pendingDisconnectTimer = nil
             let status: CoordinatorStatus = (pendingConfirmationToken != nil)
@@ -327,7 +456,7 @@ public final class DisplayCoordinator {
     }
 
     private func executeScheduledDisconnect() {
-        guard !isTerminating, !isSystemAsleep, preferences.isSingleExternalModeEnabled else {
+        guard !isTerminating, !isAsleep, preferences.isSingleExternalModeEnabled else {
             reconcile()
             return
         }
@@ -356,7 +485,7 @@ public final class DisplayCoordinator {
                     self.reconcile()
                 } else {
                     self.preferences.isSingleExternalModeEnabled = false
-                    _ = self.performRestore()
+                    _ = self.performRestore(maxAttempts: 6)
                     self.reconcile()
                 }
             }
@@ -380,11 +509,14 @@ public final class DisplayCoordinator {
         }
     }
 
-    private func performRestore() -> Error? {
+    private func performRestore(maxAttempts: Int) -> Error? {
         isTransitioning = true
         defer { finishTransition() }
         do {
-            _ = try hardware.restoreBuiltIn(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID, maxAttempts: 6)
+            _ = try hardware.restoreBuiltIn(
+                cachedBuiltInID: preferences.lastKnownBuiltInDisplayID,
+                maxAttempts: max(1, maxAttempts)
+            )
             return nil
         } catch {
             return error
@@ -399,6 +531,28 @@ public final class DisplayCoordinator {
         }
     }
 
+    private func scheduleRestoreRetryIfNeeded() {
+        guard !isTerminating, !isAsleep else { return }
+        guard restoreRetryTimer == nil else { return }
+        guard restoreRetryCount < timing.maxRestoreRetryCount else {
+            UnclamLogger.coordinator.error("Exhausted \(self.timing.maxRestoreRetryCount) automatic built-in restore retries")
+            return
+        }
+        restoreRetryCount += 1
+        let attempt = restoreRetryCount
+        UnclamLogger.coordinator.notice("Scheduling built-in restore retry \(attempt)/\(self.timing.maxRestoreRetryCount) in \(self.timing.restoreRetryInterval)s")
+        restoreRetryTimer = scheduler.schedule(after: timing.restoreRetryInterval) { [weak self] in
+            guard let self else { return }
+            self.restoreRetryTimer = nil
+            self.reconcile()
+        }
+    }
+
+    private func cancelRestoreRetry() {
+        restoreRetryTimer?.cancel()
+        restoreRetryTimer = nil
+    }
+
     private func cancelAllTimers() {
         pendingDisconnectTimer?.cancel()
         pendingDisconnectTimer = nil
@@ -406,6 +560,7 @@ public final class DisplayCoordinator {
         wakeOfflineRescueTimer = nil
         wakePollTimer?.cancel()
         wakePollTimer = nil
+        cancelRestoreRetry()
         wakeWindowDeadline = nil
         wakeOfflineRescueDeadline = nil
     }

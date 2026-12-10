@@ -51,11 +51,18 @@ public struct DisplayDescriptor: Equatable, Sendable {
         vendorID == 0 || vendorID == Self.invalidSentinel || vendorID == Self.unknownVendorID
     }
 
-    /// True when this display represents a real connected external monitor.
-    /// Intentionally checks `isOnline` rather than `isActive` because mirrored secondary displays
-    /// report `isActive == false` while online and lit.
+    /// True when the display is both connected (`isOnline`) and actively rendered in desktop topology
+    /// (either directly `isActive` or lit as a secondary member of a hardware mirror set).
+    /// Excludes half-wedged WindowServer states (`online=yes, active=no, mirror=no`) where the screen stays dark.
+    public var isRenderedInDesktop: Bool {
+        isOnline && (isActive || isInMirrorSet)
+    }
+
+    /// True when this display represents a real connected and actively rendered external monitor.
+    /// Accepts `isActive || isInMirrorSet` so mirrored secondary external monitors (`isActive == false`)
+    /// are recognized while inactive/dark non-mirrored external slots never trigger built-in disconnect.
     public var isRealExternalOnline: Bool {
-        isOnline && !isBuiltIn && !isHeadlessPlaceholder
+        isRenderedInDesktop && !isBuiltIn && !isHeadlessPlaceholder
     }
 }
 
@@ -63,10 +70,16 @@ public struct DisplayDescriptor: Equatable, Sendable {
 public struct DisplayTopology: Equatable, Sendable {
     public let displays: [DisplayDescriptor]
     public let cachedBuiltInID: UInt32?
+    public let isClamshellClosed: Bool
 
-    public init(displays: [DisplayDescriptor], cachedBuiltInID: UInt32? = nil) {
+    public init(
+        displays: [DisplayDescriptor],
+        cachedBuiltInID: UInt32? = nil,
+        isClamshellClosed: Bool = false
+    ) {
         self.displays = displays
         self.cachedBuiltInID = cachedBuiltInID
+        self.isClamshellClosed = isClamshellClosed
     }
 
     /// Built-in display currently present in CoreGraphics or SkyLight lists (even when `isOnline == false`).
@@ -81,24 +94,32 @@ public struct DisplayTopology: Equatable, Sendable {
         builtInDisplay?.id ?? cachedBuiltInID
     }
 
-    /// True only when the built-in display is currently present and online in desktop topology.
+    /// True only when the built-in display is connected AND actively rendered (or mirrored) on desktop.
+    /// Returns `false` if soft-disconnected OR stuck in WindowServer's `online=yes, active=no` dark state.
     public var isBuiltInOnline: Bool {
+        builtInDisplay?.isRenderedInDesktop ?? false
+    }
+
+    /// True whenever CoreGraphics still lists the built-in display as `isOnline == true`
+    /// (even if `isActive == false`), meaning it has not yet been soft-disconnected from desktop bounds.
+    public var hasOnlineBuiltInSlot: Bool {
         builtInDisplay?.isOnline ?? false
     }
 
-    /// All online physical external displays (excluding built-in and `'unkn'` / ghost slots).
+    /// All online and actively rendered physical external displays (excluding built-in and `'unkn'` / ghost slots).
     public var onlineExternalDisplays: [DisplayDescriptor] {
         displays.filter(\.isRealExternalOnline)
     }
 
-    /// True when at least one real external display is online.
+    /// True when at least one real external display is online and rendered.
     public var hasOnlineExternalDisplay: Bool {
         !onlineExternalDisplays.isEmpty
     }
 
-    /// True when disconnecting the built-in display is safe (at least one real external display is online).
+    /// True when soft-disconnecting the built-in display is safe and needed
+    /// (at least one real external display is rendered, and the built-in slot is still online).
     public var canSafelyDisconnectBuiltIn: Bool {
-        hasOnlineExternalDisplay && isBuiltInOnline && effectiveBuiltInID != nil
+        hasOnlineExternalDisplay && hasOnlineBuiltInSlot && effectiveBuiltInID != nil
     }
 }
 
@@ -108,6 +129,7 @@ public enum DisplayOperationError: Error, Equatable, LocalizedError, Sendable {
     case builtInDisplayNotFound
     case unsafeNoExternalDisplay
     case configurationFailed(step: String, code: Int32)
+    case restoreVerificationFailed(id: UInt32)
 
     public var errorDescription: String? {
         switch self {
@@ -119,6 +141,8 @@ public enum DisplayOperationError: Error, Equatable, LocalizedError, Sendable {
             return "Refusing to disconnect built-in display because no physical external display is online."
         case .configurationFailed(let step, let code):
             return "Display configuration failed at \(step) (CGError=\(code))."
+        case .restoreVerificationFailed(let id):
+            return "Built-in display (id=\(id)) remained inactive after configuration completed."
         }
     }
 }
