@@ -213,9 +213,9 @@ public final class SkyLightAdapter: DisplayHardwareControlling, Sendable {
     public func disconnectBuiltIn(cachedBuiltInID: UInt32? = nil) throws -> UInt32 {
         let topology = captureTopology(cachedBuiltInID: cachedBuiltInID)
 
-        // Ironclad safety invariant: never soft-disconnect built-in display unless >= 1 real external display is rendered.
-        guard topology.hasOnlineExternalDisplay else {
-            UnclamLogger.hardware.error("Blocked built-in disconnect: no rendered physical external display")
+        // Recheck here in case the last external display fell asleep after the coordinator's check.
+        guard topology.hasAwakeExternalDisplay else {
+            UnclamLogger.hardware.error("Blocked built-in disconnect: no awake, rendered physical external display")
             throw DisplayOperationError.unsafeNoExternalDisplay
         }
 

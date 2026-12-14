@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/WainWong/Unclam/releases">
-      <img src="https://img.shields.io/badge/version-0.2.2-2B50EC?style=flat-square" alt="Version 0.2.2" />
+      <img src="https://img.shields.io/badge/version-0.2.3-2B50EC?style=flat-square" alt="Version 0.2.3" />
     </a>
     <img src="https://img.shields.io/badge/macOS-14%2B-1D3B94?style=flat-square" alt="macOS 14+" />
     <img src="https://img.shields.io/badge/Apple_Silicon-arm64-29B6F6?style=flat-square" alt="Apple Silicon" />
@@ -36,11 +36,11 @@
 - **真正软断开，零光标迷路**：直接将内建屏从活动桌面拓扑摘除，而非调暗背光或开启镜像——无幽灵窗口、无黑边拉伸，完整保留外接屏原彩显示。
 - **克制的原生菜单栏体验**：固定 `20×18pt` 纯矢量单色模板图标，一眼看清当前亮屏状态（仅外接屏 / 双屏 / 仅笔记本）；状态栏直接显示外接显示器型号名（如 `U2790B`），内置原生 `简体中文` / `English` 双语界面。
 - **四重防黑屏保险**：
-  1. **会话级内存生效（`.forSession`）**：绝不改写磁盘持久显示配置，任何极端情况下**注销或重启 100% 自动恢复内建屏**；
-  2. **拔线 / 关外接屏 0 延迟恢复**：自动识破 macOS `'unkn'` 无头虚拟占位屏，物理外接屏下线瞬间立刻点亮内建屏；
-  3. **首次断开 15 秒自动回滚确认窗**：首次生效时在外接屏弹出带倒计时进度条的确认窗，15 秒未确认自动切回双屏；
+  1. **仅对本次登录生效（`.forSession`）**。注销或重启会结束当前会话的软断开设置。
+  2. **断开前后检查外屏**。只有检测到已唤醒的物理外屏，才会断开内建屏。开盖使用时，检测到最后一台外屏断开就会尝试恢复内建屏。屏幕唤醒后会预留 0.8 秒等待外屏重新连接，整机唤醒后预留 1.8 秒，解锁时立即检查。
+  3. **首次断开需在 15 秒内确认**。超时或确认期间显示配置失效，应用会暂停单外接屏模式并尝试恢复内建屏。若系统正在休眠，恢复会等到唤醒后执行。
   4. **免权限全局盲按热键 `⌃⌥⌘U` + CLI `--restore`**：零“辅助功能/键盘监控”权限申请，任何时候按 `Control + Option + Command + U` 立即恢复内建屏并暂停单外接屏模式。
-- **超轻原生 `AppKit`**：约 380 KB arm64 可执行文件，无 Dock 图标（`LSUIElement`），零第三方依赖；Release 包内置原生分层 Liquid Glass 图标（自动适配 macOS 26+ 默认 / 深色 / 透明玻璃外观），本地编译则仅需 Command Line Tools（无需完整版 Xcode）。
+- **超轻原生 `AppKit`**：原生 arm64 可执行文件，无 Dock 图标（`LSUIElement`），零第三方依赖；Release 包内置原生分层 Liquid Glass 图标（自动适配 macOS 26+ 默认 / 深色 / 透明玻璃外观），本地编译则仅需 Command Line Tools（无需完整版 Xcode）。
 
 ---
 
@@ -62,7 +62,7 @@ open /Applications/Unclam.app
 运行环境要求：**macOS 14+** 与 **Xcode Command Line Tools**（`xcode-select --install`）。
 
 ```bash
-# 1. 运行单元测试（25 项核心防黑屏守卫与状态机测试）
+# 1. 运行模拟显示器测试，覆盖断开、恢复和睡眠唤醒
 swift test
 
 # 2. 一键编译并打包 Release 版 dist/Unclam.app

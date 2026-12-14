@@ -34,6 +34,7 @@ public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
     private var eventHandler: (@MainActor (SystemEvent) -> Void)?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var isDisplayCallbackRegistered = false
+    private var screenParametersObserver: NSObjectProtocol?
     private var isDistributedObserverRegistered = false
     private var ioNotificationPort: IONotificationPortRef?
     private var displayWranglerNotification: io_object_t = IO_OBJECT_NULL
@@ -136,10 +137,26 @@ public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
         let err = CGDisplayRegisterReconfigurationCallback(Self.reconfigurationTrampoline, userInfo)
         if err == .success {
             isDisplayCallbackRegistered = true
+            return
+        }
+
+        UnclamLogger.events.error("Display callback registration failed (CGError=\(err.rawValue)), using AppKit notifications")
+        screenParametersObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.emit(.displayTopologyChanged, source: "NSApplication.didChangeScreenParameters")
+            }
         }
     }
 
     private func unregisterDisplayCallback() {
+        if let screenParametersObserver {
+            NotificationCenter.default.removeObserver(screenParametersObserver)
+            self.screenParametersObserver = nil
+        }
         guard isDisplayCallbackRegistered else { return }
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
         CGDisplayRemoveReconfigurationCallback(Self.reconfigurationTrampoline, userInfo)
@@ -253,14 +270,11 @@ public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
     private static let reconfigurationTrampoline: CGDisplayReconfigurationCallBack = { _, flags, userInfo in
         // Ignore pre-transaction `beginConfigurationFlag`; react once WindowServer commits the topology change.
         guard !flags.contains(.beginConfigurationFlag), let userInfo else { return }
-        let monitorAddr = Int(bitPattern: userInfo)
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                guard let ptr = UnsafeMutableRawPointer(bitPattern: monitorAddr) else { return }
-                let monitor = Unmanaged<MacSystemEventMonitor>.fromOpaque(ptr).takeUnretainedValue()
-                guard monitor.isDisplayCallbackRegistered else { return }
-                monitor.emit(.displayTopologyChanged, source: "CGDisplayReconfigurationCallback")
-            }
+        // The monitor can be stopped and released before the queued block runs.
+        let monitor = Unmanaged<MacSystemEventMonitor>.fromOpaque(userInfo).takeUnretainedValue()
+        DispatchQueue.main.async { [weak monitor] in
+            guard let monitor, monitor.isDisplayCallbackRegistered else { return }
+            monitor.emit(.displayTopologyChanged, source: "CGDisplayReconfigurationCallback")
         }
     }
 }

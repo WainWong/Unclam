@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             preferences: preferences,
             eventMonitor: monitor,
             firstDisconnectConfirmPresenter: { reply in
-                alertCtrl.present(countdownSeconds: 15, completion: reply)
+                alertCtrl.present(countdownSeconds: DisplayCoordinator.firstDisconnectConfirmationSeconds, completion: reply)
             }
         )
 

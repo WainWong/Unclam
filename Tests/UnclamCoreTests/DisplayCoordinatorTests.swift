@@ -134,9 +134,254 @@ private func edidCloningSleepVirtualDescriptor(id: UInt32 = 68) -> DisplayDescri
     )
 }
 
+@MainActor
+private final class DisplayFixture {
+    let backend: MockDisplayBackend
+    let prefs: PreferencesStore
+    let monitor = MockEventMonitor()
+    let scheduler = ManualTestScheduler()
+    var replies: [@MainActor (Bool) -> Void] = []
+    let timing: CoordinatorTimingConfig
+    lazy var coordinator = DisplayCoordinator(
+        hardware: SkyLightAdapter(backend: backend, preferences: prefs),
+        preferences: prefs,
+        eventMonitor: monitor,
+        scheduler: scheduler,
+        timing: timing,
+        firstDisconnectConfirmPresenter: { [weak self] reply in self?.replies.append(reply) }
+    )
+
+    init(builtInOnline: Bool = true, confirmed: Bool = true, timing: CoordinatorTimingConfig = .init()) {
+        backend = MockDisplayBackend(descriptors: [builtInDescriptor(online: builtInOnline), externalDescriptor()])
+        prefs = makeIsolatedPrefs(confirmedFirst: confirmed)
+        self.timing = timing
+    }
+}
+
 @Suite("DisplayCoordinator Phase B State Machine")
 @MainActor
 struct DisplayCoordinatorTests {
+    @Test("Unplugging during the disconnect transaction restores immediately even without a later callback",
+          arguments: [true, false])
+    func unplugDuringDisconnect(reportsSuccess: Bool) {
+        let fixture = DisplayFixture(confirmed: false)
+        let backend = fixture.backend
+        if !reportsSuccess {
+            backend.queuedResults = [.failure(.configurationFailed(step: "complete", code: 1014))]
+        }
+        backend.onSetDisplayEnabled = { [weak backend] enabled in
+            guard !enabled else { return }
+            backend?.descriptorsByID[1] = builtInDescriptor(online: false)
+            backend?.descriptorsByID[2] = externalDescriptor(online: false)
+            backend?.onlineIDs = []
+        }
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 0.81)
+
+        #expect(backend.calls.map(\.enabled) == [false, true])
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+        #expect(fixture.coordinator.snapshot.status == .standbyNoExternal)
+        #expect(fixture.replies.isEmpty)
+    }
+
+    @Test("A successful API return with no display change cannot consume first confirmation")
+    func ignoredDisconnectDoesNotClaimSuccess() {
+        let fixture = DisplayFixture(confirmed: false)
+        fixture.backend.ignoreEnableMutations = true
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 3)
+        #expect(fixture.replies.isEmpty)
+        #expect(fixture.backend.calls.map(\.enabled) == [false])
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+        guard case .error = fixture.coordinator.snapshot.status else {
+            Issue.record("Expected an unverified disconnect to report an error")
+            return
+        }
+    }
+
+    @Test("Delayed WindowServer changes still require confirmation, even after verification times out",
+          arguments: [0.15, 0.5])
+    func delayedDisconnectNeedsConfirmation(delay: TimeInterval) {
+        let fixture = DisplayFixture(confirmed: false)
+        fixture.backend.ignoreEnableMutations = true
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 0.8 + delay)
+        #expect(fixture.replies.isEmpty)
+        fixture.backend.ignoreEnableMutations = false
+        fixture.backend.descriptorsByID[1] = builtInDescriptor(online: false)
+        fixture.backend.onlineIDs = [2]
+        fixture.monitor.emit(.displayTopologyChanged)
+        fixture.scheduler.advance(by: 0.3)
+        #expect(fixture.replies.count == 1)
+        #expect(fixture.coordinator.snapshot.status == .awaitingConfirmation)
+        fixture.scheduler.advance(by: 15)
+        #expect(!fixture.prefs.isSingleExternalModeEnabled)
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("A user pausing during delayed verification cancels the disconnect and pending prompt")
+    func pauseDuringVerification() {
+        let fixture = DisplayFixture(confirmed: false)
+        fixture.backend.ignoreEnableMutations = true
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 0.81)
+        fixture.coordinator.setSingleExternalModeEnabled(false)
+        fixture.backend.ignoreEnableMutations = false
+        fixture.backend.descriptorsByID[1] = builtInDescriptor(online: false)
+        fixture.monitor.emit(.displayTopologyChanged)
+        fixture.scheduler.advance(by: 2)
+        #expect(fixture.replies.isEmpty)
+        #expect(fixture.coordinator.snapshot.status == .pausedDualScreen(externalCount: 1))
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("An online but sleeping external must wake during grace or the built-in is rescued",
+          arguments: [true, false])
+    func sleepingExternalOnWake(recovers: Bool) {
+        let fixture = DisplayFixture(builtInOnline: false)
+        fixture.coordinator.start()
+        fixture.monitor.emit(.screensDidSleep)
+        fixture.backend.descriptorsByID[2] = externalDescriptor(asleep: true)
+        fixture.monitor.emit(.displayTopologyChanged)
+        fixture.scheduler.advance(by: 3)
+        fixture.monitor.emit(.screensDidWake)
+        #expect(fixture.coordinator.snapshot.status == .transitioning(.waitingForExternalWake))
+        fixture.scheduler.advance(by: 0.7)
+        #expect(fixture.backend.calls.isEmpty)
+        if recovers {
+            fixture.backend.descriptorsByID[2] = externalDescriptor()
+        }
+        fixture.scheduler.advance(by: 0.2)
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline == !recovers)
+        #expect(fixture.backend.calls.count == (recovers ? 0 : 1))
+        if recovers {
+            #expect(fixture.coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+        } else {
+            #expect(fixture.coordinator.snapshot.status == .transitioning(.waitingForExternalSignal))
+        }
+    }
+
+    @Test("Re-entrant topology events during a failed restore cannot bypass backoff or the retry limit")
+    func restoreCallbacksRespectRetryLimit() {
+        let timing = CoordinatorTimingConfig(maxRestoreRetryCount: 2, coordinatorRestoreMaxAttempts: 1)
+        let fixture = DisplayFixture(builtInOnline: false, timing: timing)
+        let backend = fixture.backend
+        backend.descriptorsByID[2] = externalDescriptor(online: false)
+        backend.ignoreEnableMutations = true
+        backend.onWait = { [weak backend, weak monitor = fixture.monitor] in
+            // Bound the callback even if the coordinator regresses to unbounded recursion.
+            if let backend, backend.calls.count < 8 {
+                monitor?.emit(.displayTopologyChanged)
+            }
+        }
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 0.99)
+        #expect(backend.calls.count == 1)
+        fixture.scheduler.advance(by: 1)
+        #expect(backend.calls.count == 2)
+        fixture.scheduler.advance(by: 10)
+        // Some callbacks arrive later on the main queue, after the final retry returns.
+        fixture.monitor.emit(.displayTopologyChanged)
+        fixture.monitor.emit(.displayTopologyChanged)
+        #expect(backend.calls.count == 3)
+        backend.ignoreEnableMutations = false
+        fixture.monitor.emit(.sessionUnlocked)
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("A sleeping display reported before the system sleep notification does not wake the panel",
+          arguments: [true, false])
+    func displaySleepEventOrder(systemSleeps: Bool) {
+        let fixture = DisplayFixture(builtInOnline: false)
+        fixture.coordinator.start()
+        fixture.backend.descriptorsByID[2] = externalDescriptor(asleep: true)
+        fixture.monitor.emit(.displayTopologyChanged)
+        fixture.scheduler.advance(by: 0.1)
+        #expect(fixture.backend.calls.isEmpty)
+        if systemSleeps {
+            fixture.monitor.emit(.screensDidSleep)
+        }
+        fixture.scheduler.advance(by: 1)
+        #expect(fixture.backend.calls.count == (systemSleeps ? 0 : 1))
+    }
+
+    @Test("If the panel returns during confirmation, pause and ignore a late Keep")
+    func panelReturnsDuringConfirmation() throws {
+        let fixture = DisplayFixture(confirmed: false)
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 0.81)
+        let reply = try #require(fixture.replies.first)
+        fixture.backend.descriptorsByID[1] = builtInDescriptor(online: true)
+        fixture.monitor.emit(.displayTopologyChanged)
+        fixture.backend.descriptorsByID[1] = builtInDescriptor(online: false)
+        fixture.monitor.emit(.displayTopologyChanged)
+        reply(true)
+        fixture.scheduler.advance(by: 16)
+        #expect(!fixture.prefs.hasConfirmedFirstDisconnect)
+        #expect(!fixture.prefs.isSingleExternalModeEnabled)
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("First confirmation timeout during sleep cannot wake a display")
+    func confirmationDuringSleep() throws {
+        let fixture = DisplayFixture(confirmed: false)
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 0.81)
+        let reply = try #require(fixture.replies.first)
+        fixture.monitor.emit(.systemWillSleep)
+        reply(false)
+        fixture.scheduler.advance(by: 16)
+        #expect(fixture.backend.calls.map(\.enabled) == [false])
+        fixture.monitor.emit(.systemDidWake)
+        #expect(fixture.backend.calls.map(\.enabled) == [false, true])
+        #expect(!fixture.prefs.isSingleExternalModeEnabled)
+    }
+
+    @Test("An interrupted confirmation cannot silently become permanent on wake")
+    func interruptedConfirmationOnWake() throws {
+        let fixture = DisplayFixture(confirmed: false)
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 0.81)
+        let reply = try #require(fixture.replies.first)
+        fixture.monitor.emit(.screensDidSleep)
+        fixture.backend.descriptorsByID[2] = externalDescriptor(asleep: true)
+        fixture.monitor.emit(.screensDidWake)
+        fixture.backend.descriptorsByID[2] = externalDescriptor()
+        fixture.monitor.emit(.displayTopologyChanged)
+        reply(true)
+        fixture.scheduler.advance(by: 16)
+        #expect(!fixture.prefs.hasConfirmedFirstDisconnect)
+        #expect(!fixture.prefs.isSingleExternalModeEnabled)
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("Keep must recheck the current topology if a monitor disappears without a callback")
+    func keepAfterUnplug() throws {
+        let fixture = DisplayFixture(confirmed: false)
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 0.81)
+        let reply = try #require(fixture.replies.first)
+        fixture.backend.descriptorsByID[2] = externalDescriptor(online: false)
+        reply(true)
+        #expect(!fixture.prefs.hasConfirmedFirstDisconnect)
+        #expect(!fixture.prefs.isSingleExternalModeEnabled)
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+    }
+
+    @Test("The 15-second safety rollback still runs if the presenter never replies")
+    func firstConfirmationWithoutReply() throws {
+        let fixture = DisplayFixture(confirmed: false)
+        fixture.coordinator.start()
+        fixture.scheduler.advance(by: 15.79)
+        let reply = try #require(fixture.replies.first)
+        #expect(fixture.coordinator.snapshot.status == .awaitingConfirmation)
+        fixture.scheduler.advance(by: 0.02)
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+        #expect(!fixture.prefs.isSingleExternalModeEnabled)
+        reply(true)
+        #expect(!fixture.prefs.hasConfirmedFirstDisconnect)
+    }
+
     @Test("Boot self-heal immediately restores offline built-in screen when no external display is connected")
     func bootSelfHealRestoresBuiltIn() {
         let backend = MockDisplayBackend(

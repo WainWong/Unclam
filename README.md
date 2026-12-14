@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/WainWong/Unclam/releases">
-      <img src="https://img.shields.io/badge/version-0.2.2-2B50EC?style=flat-square" alt="Version 0.2.2" />
+      <img src="https://img.shields.io/badge/version-0.2.3-2B50EC?style=flat-square" alt="Version 0.2.3" />
     </a>
     <img src="https://img.shields.io/badge/macOS-14%2B-1D3B94?style=flat-square" alt="macOS 14+" />
     <img src="https://img.shields.io/badge/Apple_Silicon-arm64-29B6F6?style=flat-square" alt="Apple Silicon" />
@@ -36,11 +36,11 @@ Traditional macOS clamshell mode forces you to close your MacBook lid, which dis
 - **True Soft-Disconnect (No Cursor Drift, No Mirroring Hack)**: Removes the built-in display directly from the active desktop topology rather than dimming backlight to zero or mirroring displays — zero invisible screen edges, zero aspect-ratio black bars, and full True Tone preservation on your external monitor.
 - **Unmistakable Menu-Bar UI**: Pure vector `20×18pt` monochrome template icons reflect your live physical screen state at a glance (external only / dual display / built-in only), show your connected monitor's real name (e.g., `U2790B`), and ship with native `English` & `简体中文` localization.
 - **Four-Layer Anti-Lockout Safety Net**:
-  1. **Session-Only Memory Scope (`.forSession`)**: Never writes persistent display disables to disk — logging out or rebooting is guaranteed to restore your built-in screen.
-  2. **Zero-Delay Recovery on Unplug / Power-Off**: Filters out macOS `'unkn'` headless virtual placeholder displays and immediately brings the built-in panel back online when the last physical external display disappears.
-  3. **15-Second First-Disconnect Confirmation**: On first disconnect, shows a floating confirmation panel with a countdown bar on the external monitor and automatically rolls back if unconfirmed.
+  1. **Session-only changes (`.forSession`)** expire when you log out or restart.
+  2. **Display checks before and after disconnect** require an awake physical external monitor. With the lid open, Unclam attempts to restore the built-in display as soon as it detects the last monitor disconnecting. It allows 0.8 seconds for a monitor to reconnect after display sleep and 1.8 seconds after system sleep. Unlocking triggers an immediate check.
+  3. **15-second first-disconnect confirmation** pauses single-external mode and attempts to restore the built-in display if the countdown expires or the configuration becomes invalid. If the Mac is asleep, recovery waits until it wakes.
   4. **Zero-Permission Global Rescue Hotkey (`⌃⌥⌘U`) + CLI `--restore`**: Uses Carbon `RegisterEventHotKey` (requires zero Accessibility or Input Monitoring permissions) so pressing `Control + Option + Command + U` immediately restores the built-in display and pauses single-external mode at any time.
-- **Ultra-Lightweight Native AppKit**: Under 400 KB arm64 binary, no Dock icon (`LSUIElement`), zero third-party dependencies, native macOS 26+ layered Liquid Glass (`Default` / `Dark` / `Clear`) app icon in Releases, and builds cleanly locally with Command Line Tools alone (no full `Xcode.app` required).
+- **Ultra-Lightweight Native AppKit**: Native arm64 binary, no Dock icon (`LSUIElement`), zero third-party dependencies, native macOS 26+ layered Liquid Glass (`Default` / `Dark` / `Clear`) app icon in Releases, and builds cleanly locally with Command Line Tools alone (no full `Xcode.app` required).
 
 ---
 
@@ -62,7 +62,7 @@ open /Applications/Unclam.app
 Requires **macOS 14+** and **Xcode Command Line Tools** (`xcode-select --install`).
 
 ```bash
-# 1. Run unit tests (25 tests covering hardware safety guards & coordinator state machine)
+# 1. Run simulated display tests for disconnect, recovery, sleep and wake
 swift test
 
 # 2. Build and ad-hoc sign dist/Unclam.app (Release, arm64)

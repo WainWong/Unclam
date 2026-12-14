@@ -10,6 +10,8 @@ final class MockDisplayBackend: LowLevelDisplayBackend, @unchecked Sendable {
     var clamshellClosed = false
     var requiresOffBeforeOnForWedgedDisplay = false
     var ignoreEnableMutations = false
+    var onSetDisplayEnabled: ((Bool) -> Void)?
+    var onWait: (() -> Void)?
     var queuedResults: [Result<Void, DisplayOperationError>] = []
     private(set) var calls: [(id: UInt32, enabled: Bool)] = []
     private(set) var waitCalls: [TimeInterval] = []
@@ -53,6 +55,7 @@ final class MockDisplayBackend: LowLevelDisplayBackend, @unchecked Sendable {
 
     func setDisplayEnabled(id: UInt32, enabled: Bool) -> Result<Void, DisplayOperationError> {
         calls.append((id: id, enabled: enabled))
+        defer { onSetDisplayEnabled?(enabled) }
         if !queuedResults.isEmpty {
             let next = queuedResults.removeFirst()
             if case .failure = next {
@@ -94,6 +97,7 @@ final class MockDisplayBackend: LowLevelDisplayBackend, @unchecked Sendable {
 
     func wait(seconds: TimeInterval) {
         waitCalls.append(seconds)
+        onWait?()
     }
 }
 
@@ -160,6 +164,40 @@ struct UnclamCoreTests {
         #expect(topology.hasOnlineExternalDisplay)
         #expect(topology.onlineExternalDisplays.map(\.id) == [2])
         #expect(topology.canSafelyDisconnectBuiltIn)
+    }
+
+    @Test("A sleeping mirror cannot authorize disconnect, but a second awake external can", arguments: [true, false])
+    func disconnectRequiresAwakeExternal(secondAsleep: Bool) throws {
+        let builtIn = DisplayDescriptor(
+            id: 1, isBuiltIn: true, isOnline: true, isActive: true, isAsleep: false,
+            isInMirrorSet: true, vendorID: 0x610, modelID: 0xa061
+        )
+        let sleepingMirror = DisplayDescriptor(
+            id: 2, isBuiltIn: false, isOnline: true, isActive: false, isAsleep: true,
+            isInMirrorSet: true, mirrorsDisplayID: 1, vendorID: 0x5e3, modelID: 0x2790
+        )
+        let secondExternal = DisplayDescriptor(
+            id: 3, isBuiltIn: false, isOnline: true, isActive: true, isAsleep: secondAsleep,
+            vendorID: 0x5e3, modelID: 0x2790
+        )
+        let backend = MockDisplayBackend(descriptors: [builtIn, sleepingMirror, secondExternal])
+        let adapter = SkyLightAdapter(backend: backend)
+        let topology = adapter.captureTopology()
+        #expect(topology.hasOnlineExternalDisplay)
+        #expect(topology.onlineExternalDisplays.map(\.id) == [2, 3])
+        #expect(topology.hasAwakeExternalDisplay == !secondAsleep)
+        #expect(topology.canSafelyDisconnectBuiltIn == !secondAsleep)
+
+        if secondAsleep {
+            #expect(throws: DisplayOperationError.unsafeNoExternalDisplay) {
+                try adapter.disconnectBuiltIn()
+            }
+            #expect(backend.calls.isEmpty)
+        } else {
+            let disconnectedID = try adapter.disconnectBuiltIn()
+            #expect(disconnectedID == 1)
+            #expect(backend.calls.map(\.enabled) == [false])
+        }
     }
 
     @Test("Safety guard blocks disconnect when only 'unkn' placeholder or built-in exists")

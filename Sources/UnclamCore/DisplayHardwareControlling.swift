@@ -7,7 +7,7 @@ public protocol DisplayHardwareControlling: Sendable {
     func captureTopology(cachedBuiltInID: UInt32?) -> DisplayTopology
 
     /// Soft-disconnects the built-in display within the current login session (`.forSession`).
-    /// Must throw `.unsafeNoExternalDisplay` if no physical external display is currently online.
+    /// Must throw `.unsafeNoExternalDisplay` if no physical external display is online and awake.
     /// - Returns: The display ID that was disconnected (or was already offline while safe).
     @discardableResult
     func disconnectBuiltIn(cachedBuiltInID: UInt32?) throws -> UInt32

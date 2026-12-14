@@ -121,10 +121,15 @@ public struct DisplayTopology: Equatable, Sendable {
         !onlineExternalDisplays.isEmpty
     }
 
+    /// Sleeping displays can remain online, including secondary members of a mirror set.
+    public var hasAwakeExternalDisplay: Bool {
+        displays.contains { $0.isRealExternalOnline && !$0.isAsleep }
+    }
+
     /// True when soft-disconnecting the built-in display is safe and needed
-    /// (at least one real external display is rendered, and the built-in slot is still online).
+    /// (at least one real external display is rendered and awake, and the built-in slot is still online).
     public var canSafelyDisconnectBuiltIn: Bool {
-        hasOnlineExternalDisplay && hasOnlineBuiltInSlot && effectiveBuiltInID != nil
+        hasAwakeExternalDisplay && hasOnlineBuiltInSlot && effectiveBuiltInID != nil
     }
 }
 
@@ -133,6 +138,7 @@ public enum DisplayOperationError: Error, Equatable, LocalizedError, Sendable {
     case skyLightUnavailable(String)
     case builtInDisplayNotFound
     case unsafeNoExternalDisplay
+    case disconnectVerificationFailed
     case configurationFailed(step: String, code: Int32)
     case restoreVerificationFailed(id: UInt32)
 
@@ -143,7 +149,9 @@ public enum DisplayOperationError: Error, Equatable, LocalizedError, Sendable {
         case .builtInDisplayNotFound:
             return "Unable to locate built-in display ID from SkyLight or persisted cache."
         case .unsafeNoExternalDisplay:
-            return "Refusing to disconnect built-in display because no physical external display is online."
+            return "Refusing to disconnect built-in display because no physical external display is online and awake."
+        case .disconnectVerificationFailed:
+            return "Built-in display remained online after the disconnect request."
         case .configurationFailed(let step, let code):
             return "Display configuration failed at \(step) (CGError=\(code))."
         case .restoreVerificationFailed(let id):

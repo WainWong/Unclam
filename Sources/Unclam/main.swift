@@ -114,20 +114,22 @@ func run() -> Int32 {
         }
     case .restore:
         let preferences = PreferencesStore()
-        do {
-            let adapter = try SkyLightAdapter(preferences: preferences)
-            preferences.isSingleExternalModeEnabled = false
-            let restoredID = try adapter.restoreBuiltIn()
+        preferences.isSingleExternalModeEnabled = false
+        defer {
             DistributedNotificationCenter.default().postNotificationName(
                 PreferencesStore.externalStateDidChangeNotification,
                 object: nil,
                 userInfo: nil,
                 deliverImmediately: true
             )
+        }
+        do {
+            let adapter = try SkyLightAdapter(preferences: preferences)
+            let restoredID = try adapter.restoreBuiltIn()
             print("Restored built-in display (id=\(restoredID)) and paused single-external mode.")
             return 0
         } catch {
-            fputs("Failed to restore built-in display: \(error.localizedDescription)\n", stderr)
+            fputs("Single-external mode paused. Failed to restore built-in display: \(error.localizedDescription)\n", stderr)
             return 1
         }
     }

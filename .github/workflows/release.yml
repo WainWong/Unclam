@@ -79,12 +79,15 @@ jobs:
           cat <<'EOF' > dist/release-notes.md
           ## Unclam
 
-          ### Highlights
-          - **EDID-Cloning Sleep `VirtualDisplay` Filter**: Queries SkyLight/CoreDisplay `kCGDisplayIsVirtualDevice` (`SLSCopyDisplayInfoDictionary`) so macOS sleep stand-in `VirtualDisplay`s that clone an unplugged/powered-off external monitor's `vendorID` & `modelID` never masquerade as real physical monitors or block built-in screen recovery on Touch ID unlock / wake.
-          - **Sleep / Lock-Screen Unplug & Wake Rescue**: Added kernel-level `IOKit` display power (`IODisplayWrangler`), screen-unlock (`com.apple.screenIsUnlocked`), and App Nap prevention guards with asynchronous retry recovery so unplugging or powering off external monitors during display sleep reliably restores the built-in screen within `<1s` of wake or immediately upon unlock.
-          - **Online-But-Inactive Panel Un-Wedging & Clamshell Guard**: Requires active desktop rendering (`isOnline && (isActive || isInMirrorSet)`), automatically cycles `off → on` if `WindowServer` leaves an open-lid built-in panel inactive after a sleep/hotplug race, and respects physical closed-lid clamshell state (`AppleClamshellState`).
-          - **Persisted Unified Diagnostics**: Logs display lifecycle and state transitions at persisted `notice` level under subsystem `com.unclam.app`.
-          - **Native macOS 26+ Liquid Glass Icon**: Layered `Assets.car` app icon (`Default`, `Dark`, and `Clear` appearances) with lossless `AppIcon.icns` fallback for macOS 14/15.
+          ### Display recovery
+          - Unclam checks for an awake physical monitor before and after disconnecting the built-in display. If the monitor disappears during the switch, Unclam attempts to restore the built-in display immediately.
+          - A separate 15-second timer protects the first disconnect if the confirmation window stops responding. If the display configuration changes before confirmation, Unclam pauses single-external mode and attempts to restore the built-in screen.
+          - Duplicate display events no longer trigger overlapping recovery attempts. The CLI now pauses single-external mode and notifies the menu bar app even if restoration fails.
+
+          ### 显示器恢复
+          - 断开内建屏前后都会检查物理外接屏是否已唤醒。切换时若外屏掉线，Unclam 会立即尝试恢复内建屏。
+          - 首次断开新增独立的 15 秒回滚计时。确认前若显示配置失效，Unclam 会暂停单外接屏模式并尝试恢复内建屏。
+          - 避免重复的显示器通知触发重叠恢复。即使命令行恢复失败，应用也会暂停单外接屏模式并通知菜单栏进程。
 
           ### Installation / 安装说明
           1. Download and double-click the `.zip` archive to extract `Unclam.app`, then move it into `/Applications`.
