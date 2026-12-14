@@ -113,8 +113,24 @@ private func unknPlaceholderDescriptor(id: UInt32 = 53) -> DisplayDescriptor {
         isOnline: true,
         isActive: true,
         isAsleep: false,
+        isVirtualDevice: true,
         vendorID: DisplayDescriptor.unknownVendorID,
         modelID: 0x717
+    )
+}
+
+private func edidCloningSleepVirtualDescriptor(id: UInt32 = 68) -> DisplayDescriptor {
+    DisplayDescriptor(
+        id: id,
+        isBuiltIn: false,
+        isOnline: true,
+        isActive: true,
+        isAsleep: false,
+        isVirtualDevice: true,
+        vendorID: 0x5e3,
+        modelID: 0x2790,
+        width: 1920,
+        height: 1080
     )
 }
 
@@ -608,5 +624,65 @@ struct DisplayCoordinatorTests {
         coordinator.setSingleExternalModeEnabled(false)
         #expect(coordinator.snapshot.topology.isBuiltInOnline)
         #expect(coordinator.snapshot.status == .pausedDualScreen(externalCount: 1))
+    }
+
+    @Test("Regression #3: Display sleep swaps in EDID-cloning VirtualDisplay + external power off rescues built-in on Touch ID unlock or 0.8s wake")
+    func edidCloningSleepVirtualDisplayPowerOffRescuesBuiltIn() {
+        let backend = MockDisplayBackend(
+            descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
+            onlineIDs: [2],
+            skyLightIDs: [1, 2]
+        )
+        let prefs = makeIsolatedPrefs()
+        let adapter = SkyLightAdapter(backend: backend, preferences: prefs)
+        let monitor = MockEventMonitor()
+        let scheduler = ManualTestScheduler()
+
+        let coordinator = DisplayCoordinator(
+            hardware: adapter,
+            preferences: prefs,
+            eventMonitor: monitor,
+            scheduler: scheduler
+        )
+        coordinator.start()
+        #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+
+        // 1. User locks screen -> displays sleep; WindowServer swaps physical id=2 for VirtualDisplay id=68
+        //    carrying id=2's real vendor (0x5e3) and model (0x2790) with kCGDisplayIsVirtualDevice = 1.
+        monitor.emit(.screensDidSleep)
+        backend.descriptorsByID[2] = externalDescriptor(online: false)
+        backend.descriptorsByID[68] = edidCloningSleepVirtualDescriptor(id: 68)
+        backend.onlineIDs = [68]
+        backend.skyLightIDs = [68]
+        monitor.emit(.displayTopologyChanged)
+        scheduler.advance(by: 4.3)
+        #expect(backend.calls.isEmpty) // Must not wake displays during sleep
+
+        // 2. User powers off external monitor while asleep, then touches Touch ID:
+        //    WindowServer wakes with VirtualDisplay 68 STILL active and emits NO displayTopologyChanged.
+        monitor.emit(.screensDidWake)
+        #expect(coordinator.snapshot.status == .transitioning(.waitingForExternalWake))
+        #expect(backend.calls.isEmpty)
+
+        // 3a. Touch ID matches 0.38s later -> sessionUnlocked clears grace timer and restores built-in id=1 immediately!
+        scheduler.advance(by: 0.38)
+        monitor.emit(.sessionUnlocked)
+        #expect(backend.calls.count == 1)
+        #expect(backend.calls[0].id == 1 && backend.calls[0].enabled == true)
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+        #expect(coordinator.snapshot.status == .standbyNoExternal)
+
+        // 3b. Verify lock-screen-only wake (e.g. keypress without Touch ID unlock) also rescues after 0.8s grace:
+        backend.descriptorsByID[1] = builtInDescriptor(online: false)
+        backend.onlineIDs = [68]
+        backend.skyLightIDs = [68]
+        monitor.emit(.screensDidSleep)
+        monitor.emit(.screensDidWake)
+        #expect(backend.calls.count == 1)
+        scheduler.advance(by: 0.85)
+        #expect(backend.calls.count == 2)
+        #expect(backend.calls[1].id == 1 && backend.calls[1].enabled == true)
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
+        #expect(coordinator.snapshot.status == .standbyNoExternal)
     }
 }

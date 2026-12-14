@@ -14,6 +14,7 @@ public struct DisplayDescriptor: Equatable, Sendable {
     public let isAsleep: Bool
     public let isInMirrorSet: Bool
     public let mirrorsDisplayID: UInt32
+    public let isVirtualDevice: Bool
     public let vendorID: UInt32
     public let modelID: UInt32
     public let width: Int
@@ -27,6 +28,7 @@ public struct DisplayDescriptor: Equatable, Sendable {
         isAsleep: Bool,
         isInMirrorSet: Bool = false,
         mirrorsDisplayID: UInt32 = 0,
+        isVirtualDevice: Bool = false,
         vendorID: UInt32,
         modelID: UInt32,
         width: Int = 0,
@@ -39,6 +41,7 @@ public struct DisplayDescriptor: Equatable, Sendable {
         self.isAsleep = isAsleep
         self.isInMirrorSet = isInMirrorSet
         self.mirrorsDisplayID = mirrorsDisplayID
+        self.isVirtualDevice = isVirtualDevice
         self.vendorID = vendorID
         self.modelID = modelID
         self.width = width
@@ -58,11 +61,13 @@ public struct DisplayDescriptor: Equatable, Sendable {
         isOnline && (isActive || isInMirrorSet)
     }
 
-    /// True when this display represents a real connected and actively rendered external monitor.
+    /// True when this display represents a real connected and actively rendered physical external monitor.
     /// Accepts `isActive || isInMirrorSet` so mirrored secondary external monitors (`isActive == false`)
-    /// are recognized while inactive/dark non-mirrored external slots never trigger built-in disconnect.
+    /// are recognized while inactive/dark non-mirrored external slots and WindowServer virtual devices
+    /// (including EDID-cloning sleep stand-in `VirtualDisplay`s that copy an unplugged monitor's vendor/model)
+    /// never suppress built-in rescue or trigger built-in disconnect.
     public var isRealExternalOnline: Bool {
-        isRenderedInDesktop && !isBuiltIn && !isHeadlessPlaceholder
+        isRenderedInDesktop && !isBuiltIn && !isHeadlessPlaceholder && !isVirtualDevice
     }
 }
 

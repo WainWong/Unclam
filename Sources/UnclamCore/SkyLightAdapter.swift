@@ -35,9 +35,15 @@ public final class SystemSkyLightBackend: LowLevelDisplayBackend, @unchecked Sen
         UnsafeMutablePointer<UInt32>?
     ) -> CGError
 
+    private typealias SLSCopyDisplayInfoDictionaryFn = @convention(c) (
+        CGDirectDisplayID
+    ) -> Unmanaged<CFDictionary>?
+
     private static let maxDisplays: UInt32 = 32
+    private static let virtualDeviceInfoKey = "kCGDisplayIsVirtualDevice"
     private let configureEnabledFn: SLSConfigureDisplayEnabledFn
     private let getDisplayListFn: SLSGetDisplayListFn
+    private let copyDisplayInfoFn: SLSCopyDisplayInfoDictionaryFn?
 
     public init() throws {
         let frameworkPath = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
@@ -53,6 +59,16 @@ public final class SystemSkyLightBackend: LowLevelDisplayBackend, @unchecked Sen
         }
         self.configureEnabledFn = unsafeBitCast(configSym, to: SLSConfigureDisplayEnabledFn.self)
         self.getDisplayListFn = unsafeBitCast(listSym, to: SLSGetDisplayListFn.self)
+
+        if let infoSym = dlsym(handle, "SLSCopyDisplayInfoDictionary") {
+            self.copyDisplayInfoFn = unsafeBitCast(infoSym, to: SLSCopyDisplayInfoDictionaryFn.self)
+        } else if let cdHandle = dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_NOW),
+                  let cdInfoSym = dlsym(cdHandle, "CoreDisplay_DisplayCreateInfoDictionary")
+        {
+            self.copyDisplayInfoFn = unsafeBitCast(cdInfoSym, to: SLSCopyDisplayInfoDictionaryFn.self)
+        } else {
+            self.copyDisplayInfoFn = nil
+        }
     }
 
     public func listOnlineDisplayIDs() throws -> [UInt32] {
@@ -77,20 +93,34 @@ public final class SystemSkyLightBackend: LowLevelDisplayBackend, @unchecked Sen
 
     public func describeDisplay(id: UInt32) -> DisplayDescriptor {
         let bounds = CGDisplayBounds(id)
+        let isOnline = CGDisplayIsOnline(id) == 1
+        let isBuiltIn = CGDisplayIsBuiltin(id) == 1
+        let isVirtual = (isOnline && !isBuiltIn) ? queryIsVirtualDevice(id: id) : false
         // Strict `== 1` comparison prevents invalid-ID sentinel (`-1` / `0xFFFFFFFF`) from evaluating true.
         return DisplayDescriptor(
             id: id,
-            isBuiltIn: CGDisplayIsBuiltin(id) == 1,
-            isOnline: CGDisplayIsOnline(id) == 1,
+            isBuiltIn: isBuiltIn,
+            isOnline: isOnline,
             isActive: CGDisplayIsActive(id) == 1,
             isAsleep: CGDisplayIsAsleep(id) == 1,
             isInMirrorSet: CGDisplayIsInMirrorSet(id) == 1,
             mirrorsDisplayID: CGDisplayMirrorsDisplay(id),
+            isVirtualDevice: isVirtual,
             vendorID: CGDisplayVendorNumber(id),
             modelID: CGDisplayModelNumber(id),
             width: Int(bounds.size.width),
             height: Int(bounds.size.height)
         )
+    }
+
+    private func queryIsVirtualDevice(id: UInt32) -> Bool {
+        guard let copyDisplayInfoFn,
+              let cfDict = copyDisplayInfoFn(id)?.takeRetainedValue() as? [String: Any],
+              let number = cfDict[Self.virtualDeviceInfoKey] as? NSNumber
+        else {
+            return false
+        }
+        return number.boolValue
     }
 
     public func setDisplayEnabled(id: UInt32, enabled: Bool) -> Result<Void, DisplayOperationError> {
@@ -203,10 +233,12 @@ public final class SkyLightAdapter: DisplayHardwareControlling, Sendable {
 
         switch backend.setDisplayEnabled(id: targetID, enabled: false) {
         case .success:
-            UnclamLogger.hardware.info("Soft-disconnected built-in display (id=\(targetID))")
+            UnclamLogger.hardware.notice("Soft-disconnected built-in display (id=\(targetID, privacy: .public))")
             return targetID
         case .failure(let error):
-            UnclamLogger.hardware.error("Failed to disconnect built-in display (id=\(targetID)): \(error.localizedDescription)")
+            UnclamLogger.hardware.error(
+                "Failed to disconnect built-in display (id=\(targetID, privacy: .public)): \(error.localizedDescription, privacy: .public)"
+            )
             throw error
         }
     }
@@ -228,7 +260,9 @@ public final class SkyLightAdapter: DisplayHardwareControlling, Sendable {
             // sleep/hotplug race, a plain `enabled: true` can be treated as a no-op. On attempt >= 2,
             // cycle `enabled: false` -> `enabled: true` to force WindowServer to rebuild the active pipe.
             if attempt >= 2, topology.hasOnlineBuiltInSlot, !topology.isBuiltInOnline {
-                UnclamLogger.hardware.notice("Built-in display \(targetID) wedged online-but-inactive; cycling off->on (attempt \(attempt)/\(attempts))")
+                UnclamLogger.hardware.notice(
+                    "Built-in display \(targetID, privacy: .public) wedged online-but-inactive; cycling off->on (attempt \(attempt, privacy: .public)/\(attempts, privacy: .public))"
+                )
                 _ = backend.setDisplayEnabled(id: targetID, enabled: false)
                 backend.wait(seconds: 0.15)
             }
@@ -238,14 +272,20 @@ public final class SkyLightAdapter: DisplayHardwareControlling, Sendable {
                 backend.wait(seconds: 0.25)
                 let postCheck = captureTopology(cachedBuiltInID: targetID)
                 if postCheck.isBuiltInOnline {
-                    UnclamLogger.hardware.info("Restored built-in display (id=\(targetID)) on attempt \(attempt)/\(attempts)")
+                    UnclamLogger.hardware.notice(
+                        "Restored built-in display (id=\(targetID, privacy: .public)) on attempt \(attempt, privacy: .public)/\(attempts, privacy: .public)"
+                    )
                     return postCheck.builtInDisplay?.id ?? targetID
                 }
                 lastError = .restoreVerificationFailed(id: targetID)
-                UnclamLogger.hardware.error("setDisplayEnabled(\(targetID), true) succeeded but panel stayed inactive (attempt \(attempt)/\(attempts))")
+                UnclamLogger.hardware.error(
+                    "setDisplayEnabled(\(targetID, privacy: .public), true) succeeded but panel stayed inactive (attempt \(attempt, privacy: .public)/\(attempts, privacy: .public))"
+                )
             case .failure(let err):
                 lastError = err
-                UnclamLogger.hardware.error("setDisplayEnabled(\(targetID), true) failed on attempt \(attempt)/\(attempts): \(err.localizedDescription)")
+                UnclamLogger.hardware.error(
+                    "setDisplayEnabled(\(targetID, privacy: .public), true) failed on attempt \(attempt, privacy: .public)/\(attempts, privacy: .public): \(err.localizedDescription, privacy: .public)"
+                )
             }
 
             if attempt < attempts {

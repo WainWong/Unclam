@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/WainWong/Unclam/releases">
-      <img src="https://img.shields.io/badge/version-0.2.1-2B50EC?style=flat-square" alt="Version 0.2.1" />
+      <img src="https://img.shields.io/badge/version-0.2.2-2B50EC?style=flat-square" alt="Version 0.2.2" />
     </a>
     <img src="https://img.shields.io/badge/macOS-14%2B-1D3B94?style=flat-square" alt="macOS 14+" />
     <img src="https://img.shields.io/badge/Apple_Silicon-arm64-29B6F6?style=flat-square" alt="Apple Silicon" />
@@ -62,7 +62,7 @@ open /Applications/Unclam.app
 运行环境要求：**macOS 14+** 与 **Xcode Command Line Tools**（`xcode-select --install`）。
 
 ```bash
-# 1. 运行单元测试（17 项核心防黑屏守卫与状态机测试）
+# 1. 运行单元测试（25 项核心防黑屏守卫与状态机测试）
 swift test
 
 # 2. 一键编译并打包 Release 版 dist/Unclam.app

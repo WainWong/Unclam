@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/WainWong/Unclam/releases">
-      <img src="https://img.shields.io/badge/version-0.2.1-2B50EC?style=flat-square" alt="Version 0.2.1" />
+      <img src="https://img.shields.io/badge/version-0.2.2-2B50EC?style=flat-square" alt="Version 0.2.2" />
     </a>
     <img src="https://img.shields.io/badge/macOS-14%2B-1D3B94?style=flat-square" alt="macOS 14+" />
     <img src="https://img.shields.io/badge/Apple_Silicon-arm64-29B6F6?style=flat-square" alt="Apple Silicon" />
@@ -62,7 +62,7 @@ open /Applications/Unclam.app
 Requires **macOS 14+** and **Xcode Command Line Tools** (`xcode-select --install`).
 
 ```bash
-# 1. Run unit tests (17 tests covering hardware safety guards & coordinator state machine)
+# 1. Run unit tests (25 tests covering hardware safety guards & coordinator state machine)
 swift test
 
 # 2. Build and ad-hoc sign dist/Unclam.app (Release, arm64)

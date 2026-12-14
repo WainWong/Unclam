@@ -80,9 +80,10 @@ jobs:
           ## Unclam
 
           ### Highlights
-          - **Sleep / Lock-Screen Unplug & Wake Rescue**: Added kernel-level `IOKit` display power (`IODisplayWrangler`), screen-unlock (`com.apple.screenIsUnlocked`), and App Nap prevention guards with asynchronous retry recovery so unplugging external cables during display sleep reliably restores the built-in screen within `<1s` of wake or immediately upon unlock.
+          - **EDID-Cloning Sleep `VirtualDisplay` Filter**: Queries SkyLight/CoreDisplay `kCGDisplayIsVirtualDevice` (`SLSCopyDisplayInfoDictionary`) so macOS sleep stand-in `VirtualDisplay`s that clone an unplugged/powered-off external monitor's `vendorID` & `modelID` never masquerade as real physical monitors or block built-in screen recovery on Touch ID unlock / wake.
+          - **Sleep / Lock-Screen Unplug & Wake Rescue**: Added kernel-level `IOKit` display power (`IODisplayWrangler`), screen-unlock (`com.apple.screenIsUnlocked`), and App Nap prevention guards with asynchronous retry recovery so unplugging or powering off external monitors during display sleep reliably restores the built-in screen within `<1s` of wake or immediately upon unlock.
           - **Online-But-Inactive Panel Un-Wedging & Clamshell Guard**: Requires active desktop rendering (`isOnline && (isActive || isInMirrorSet)`), automatically cycles `off → on` if `WindowServer` leaves an open-lid built-in panel inactive after a sleep/hotplug race, and respects physical closed-lid clamshell state (`AppleClamshellState`).
-          - **Zero-Disk Unified Diagnostics**: Added lightweight `os.Logger` telemetry under subsystem `com.unclam.app`.
+          - **Persisted Unified Diagnostics**: Logs display lifecycle and state transitions at persisted `notice` level under subsystem `com.unclam.app`.
           - **Native macOS 26+ Liquid Glass Icon**: Layered `Assets.car` app icon (`Default`, `Dark`, and `Clear` appearances) with lossless `AppIcon.icns` fallback for macOS 14/15.
 
           ### Installation / 安装说明

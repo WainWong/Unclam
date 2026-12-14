@@ -70,7 +70,7 @@ public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
     }
 
     private func emit(_ event: SystemEvent, source: String) {
-        UnclamLogger.events.info("Event \(String(describing: event), privacy: .public) via \(source, privacy: .public)")
+        UnclamLogger.events.notice("Event \(String(describing: event), privacy: .public) via \(source, privacy: .public)")
         eventHandler?(event)
     }
 

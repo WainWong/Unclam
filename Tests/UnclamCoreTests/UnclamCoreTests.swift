@@ -73,6 +73,9 @@ final class MockDisplayBackend: LowLevelDisplayBackend, @unchecked Sendable {
                 isOnline: enabled,
                 isActive: enabled,
                 isAsleep: false,
+                isInMirrorSet: old.isInMirrorSet,
+                mirrorsDisplayID: old.mirrorsDisplayID,
+                isVirtualDevice: old.isVirtualDevice,
                 vendorID: old.vendorID,
                 modelID: old.modelID,
                 width: old.width,
@@ -388,5 +391,42 @@ struct UnclamCoreTests {
             try adapter.restoreBuiltIn(maxAttempts: 2)
         }
         #expect(!adapter.captureTopology().isBuiltInOnline)
+    }
+
+    @Test("Excludes EDID-cloning SkyLight virtual displays (kCGDisplayIsVirtualDevice) from real external monitors")
+    func excludesEdidCloningVirtualDisplay() throws {
+        let builtIn = DisplayDescriptor(
+            id: 1,
+            isBuiltIn: true,
+            isOnline: true,
+            isActive: true,
+            isAsleep: false,
+            vendorID: 0x610,
+            modelID: 0xa061,
+            width: 1512,
+            height: 982
+        )
+        let sleepStandInVirtual = DisplayDescriptor(
+            id: 68,
+            isBuiltIn: false,
+            isOnline: true,
+            isActive: true,
+            isAsleep: false,
+            isVirtualDevice: true,
+            vendorID: 0x5e3,
+            modelID: 0x2790,
+            width: 1920,
+            height: 1080
+        )
+        let topology = DisplayTopology(displays: [builtIn, sleepStandInVirtual], cachedBuiltInID: 1)
+        #expect(!topology.hasOnlineExternalDisplay)
+        #expect(topology.onlineExternalDisplays.isEmpty)
+        #expect(!topology.canSafelyDisconnectBuiltIn)
+
+        let backend = MockDisplayBackend(descriptors: [builtIn, sleepStandInVirtual])
+        let adapter = SkyLightAdapter(backend: backend, preferences: makeIsolatedPreferences())
+        #expect(throws: DisplayOperationError.unsafeNoExternalDisplay) {
+            try adapter.disconnectBuiltIn()
+        }
     }
 }

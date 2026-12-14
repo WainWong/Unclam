@@ -58,16 +58,17 @@ func printStatus(adapter: SkyLightAdapter, preferences: PreferencesStore) {
     print("")
     print("Discovered Displays:")
     for d in topology.displays where d.isBuiltIn || !d.isHeadlessPlaceholder {
-        let role = d.isBuiltIn ? "Built-In" : "External"
+        let role = d.isBuiltIn ? "Built-In" : (d.isVirtualDevice ? "Virtual (ignored)" : "External")
         let mirrorNote = d.isInMirrorSet ? " [mirror, master=\(d.mirrorsDisplayID)]" : ""
         print(
             String(
-                format: "  - id=%u (%@): online=%@ active=%@ asleep=%@ vendor=0x%x model=0x%x %dx%d%@",
+                format: "  - id=%u (%@): online=%@ active=%@ asleep=%@ virtual=%@ vendor=0x%x model=0x%x %dx%d%@",
                 d.id,
                 role,
                 d.isOnline ? "yes" : "no",
                 d.isActive ? "yes" : "no",
                 d.isAsleep ? "yes" : "no",
+                d.isVirtualDevice ? "yes" : "no",
                 d.vendorID,
                 d.modelID,
                 d.width,

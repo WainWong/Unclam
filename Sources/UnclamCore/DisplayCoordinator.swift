@@ -141,7 +141,9 @@ public final class DisplayCoordinator {
             self?.handleSystemEvent(event)
         }
 
-        UnclamLogger.coordinator.info("DisplayCoordinator started (modeEnabled=\(self.preferences.isSingleExternalModeEnabled))")
+        UnclamLogger.coordinator.notice(
+            "DisplayCoordinator started (modeEnabled=\(self.preferences.isSingleExternalModeEnabled, privacy: .public))"
+        )
         reconcile()
     }
 
@@ -217,13 +219,13 @@ public final class DisplayCoordinator {
         switch event {
         case .screensDidSleep:
             if !areScreensAsleep {
-                UnclamLogger.coordinator.info("Screens entered sleep; suppressing display transactions")
+                UnclamLogger.coordinator.notice("Screens entered sleep; suppressing display transactions")
             }
             areScreensAsleep = true
             cancelAllTimers()
 
         case .systemWillSleep:
-            UnclamLogger.coordinator.info("System entering sleep; suppressing display transactions")
+            UnclamLogger.coordinator.notice("System entering sleep; suppressing display transactions")
             isSystemSleeping = true
             areScreensAsleep = true
             cancelAllTimers()
@@ -235,7 +237,7 @@ public final class DisplayCoordinator {
             isSystemSleeping = false
             if wasAsleep {
                 restoreRetryCount = 0
-                UnclamLogger.coordinator.info("Screens woke (fromSystemSleep=\(wasSystemSleeping))")
+                UnclamLogger.coordinator.notice("Screens woke (fromSystemSleep=\(wasSystemSleeping, privacy: .public))")
             }
             let rescueDelay = wasSystemSleeping ? timing.wakeOfflineRescueDelay : timing.screenWakeOfflineRescueDelay
             beginWakeObservationWindow(
@@ -250,7 +252,7 @@ public final class DisplayCoordinator {
             isSystemSleeping = false
             if wasAsleep {
                 restoreRetryCount = 0
-                UnclamLogger.coordinator.info("System woke from sleep")
+                UnclamLogger.coordinator.notice("System woke from sleep")
             }
             beginWakeObservationWindow(
                 rescueDelay: timing.wakeOfflineRescueDelay,
@@ -259,7 +261,7 @@ public final class DisplayCoordinator {
             reconcile()
 
         case .sessionUnlocked:
-            UnclamLogger.coordinator.info("Session unlocked/activated; clearing wake delays for immediate reconciliation")
+            UnclamLogger.coordinator.notice("Session unlocked/activated; clearing wake delays for immediate reconciliation")
             areScreensAsleep = false
             isSystemSleeping = false
             restoreRetryCount = 0
@@ -276,7 +278,7 @@ public final class DisplayCoordinator {
 
     private func clearSleepBlockingForUserAction(reason: String) {
         if isAsleep {
-            UnclamLogger.coordinator.notice("Clearing sleep flag due to user action: \(reason)")
+            UnclamLogger.coordinator.notice("Clearing sleep flag due to user action: \(reason, privacy: .public)")
         }
         areScreensAsleep = false
         isSystemSleeping = false
@@ -535,12 +537,16 @@ public final class DisplayCoordinator {
         guard !isTerminating, !isAsleep else { return }
         guard restoreRetryTimer == nil else { return }
         guard restoreRetryCount < timing.maxRestoreRetryCount else {
-            UnclamLogger.coordinator.error("Exhausted \(self.timing.maxRestoreRetryCount) automatic built-in restore retries")
+            UnclamLogger.coordinator.error(
+                "Exhausted \(self.timing.maxRestoreRetryCount, privacy: .public) automatic built-in restore retries"
+            )
             return
         }
         restoreRetryCount += 1
         let attempt = restoreRetryCount
-        UnclamLogger.coordinator.notice("Scheduling built-in restore retry \(attempt)/\(self.timing.maxRestoreRetryCount) in \(self.timing.restoreRetryInterval)s")
+        UnclamLogger.coordinator.notice(
+            "Scheduling built-in restore retry \(attempt, privacy: .public)/\(self.timing.maxRestoreRetryCount, privacy: .public) in \(self.timing.restoreRetryInterval, privacy: .public)s"
+        )
         restoreRetryTimer = scheduler.schedule(after: timing.restoreRetryInterval) { [weak self] in
             guard let self else { return }
             self.restoreRetryTimer = nil
@@ -569,6 +575,10 @@ public final class DisplayCoordinator {
         let next = CoordinatorSnapshot(isModeEnabled: isModeEnabled, status: status, topology: topology)
         if snapshot != next {
             snapshot = next
+            let virtualCount = topology.displays.filter { $0.isOnline && $0.isVirtualDevice }.count
+            UnclamLogger.coordinator.notice(
+                "State -> modeEnabled=\(isModeEnabled, privacy: .public) status=\(String(describing: status), privacy: .public) builtInOnline=\(topology.isBuiltInOnline, privacy: .public) realExternals=\(topology.onlineExternalDisplays.count, privacy: .public) virtualOnline=\(virtualCount, privacy: .public)"
+            )
             onSnapshotChange?(next)
         }
     }
