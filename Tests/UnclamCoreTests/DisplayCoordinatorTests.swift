@@ -52,6 +52,7 @@ final class ManualTestScheduler: TimerScheduling {
 final class MockEventMonitor: SystemEventMonitoring {
     private var handler: (@MainActor (SystemEvent) -> Void)?
     private(set) var isRunning = false
+    var isSessionUnlocked = false
 
     func start(handler: @escaping @MainActor (SystemEvent) -> Void) {
         self.handler = handler
@@ -64,6 +65,8 @@ final class MockEventMonitor: SystemEventMonitoring {
     }
 
     func emit(_ event: SystemEvent) {
+        if event == .sessionLocked { isSessionUnlocked = false }
+        if event == .sessionUnlocked { isSessionUnlocked = true }
         handler?(event)
     }
 }
@@ -78,13 +81,13 @@ private func makeIsolatedPrefs(confirmedFirst: Bool = true) -> PreferencesStore 
     return store
 }
 
-private func builtInDescriptor(online: Bool) -> DisplayDescriptor {
+private func builtInDescriptor(online: Bool, asleep: Bool = false) -> DisplayDescriptor {
     DisplayDescriptor(
         id: 1,
         isBuiltIn: true,
         isOnline: online,
         isActive: online,
-        isAsleep: false,
+        isAsleep: asleep,
         vendorID: 0x610,
         modelID: 0xa061,
         width: 1920,
@@ -529,7 +532,178 @@ struct DisplayCoordinatorTests {
         #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
     }
 
-    @Test("Rescues built-in display after 1.8s grace if external cable was unplugged while Mac was asleep")
+    @Test("An external that looks awake at system wake cannot keep the built-in off through unlock",
+          arguments: [SystemEvent.systemDidWake, .screensDidWake, .sessionUnlocked])
+    func systemWakeWithApparentlyHealthyExternal(firstEvent: SystemEvent) {
+        let fixture = DisplayFixture(builtInOnline: false)
+        fixture.coordinator.start()
+        fixture.monitor.emit(.sessionLocked)
+        fixture.monitor.emit(.screensDidSleep)
+        fixture.monitor.emit(.systemWillSleep)
+        fixture.backend.descriptorsByID[2] = edidCloningSleepVirtualDescriptor(id: 2)
+        fixture.monitor.emit(.displayTopologyChanged)
+        fixture.backend.descriptorsByID[2] = externalDescriptor()
+        fixture.monitor.emit(.displayTopologyChanged)
+        #expect(fixture.backend.calls.isEmpty)
+
+        fixture.monitor.emit(firstEvent)
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+        fixture.monitor.emit(.systemDidWake)
+        fixture.monitor.emit(.screensDidWake)
+        if firstEvent != .sessionUnlocked {
+            fixture.monitor.emit(.sessionBecameActive)
+            fixture.scheduler.advance(by: 30)
+            #expect(fixture.coordinator.snapshot.status == .transitioning(.waitingForUnlock))
+            #expect(fixture.backend.calls.map(\.enabled) == [true])
+            fixture.monitor.emit(.sessionUnlocked)
+        }
+        fixture.scheduler.advance(by: 1.7)
+        #expect(fixture.backend.calls.map(\.enabled) == [true])
+        fixture.scheduler.advance(by: 0.2)
+        #expect(fixture.backend.calls.map(\.enabled) == [true, false])
+        #expect(fixture.coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
+        #expect(fixture.backend.calls.allSatisfy { $0.id == 1 })
+    }
+
+    @Test("An online but sleeping internal panel must wake before the stabilization timer starts")
+    func systemWakeWithSleepingBuiltIn() {
+        let fixture = DisplayFixture(builtInOnline: false)
+        fixture.coordinator.start()
+        fixture.monitor.emit(.systemWillSleep)
+        fixture.backend.descriptorsByID[1] = builtInDescriptor(online: true, asleep: true)
+        fixture.monitor.emit(.systemDidWake)
+        fixture.monitor.emit(.sessionUnlocked)
+        fixture.scheduler.advance(by: 3)
+        #expect(fixture.coordinator.snapshot.status == .transitioning(.waitingForBuiltInWake))
+        fixture.backend.descriptorsByID[1] = builtInDescriptor(online: true)
+        fixture.monitor.emit(.displayTopologyChanged)
+        fixture.scheduler.advance(by: 1.7)
+        #expect(fixture.backend.calls.isEmpty)
+        fixture.scheduler.advance(by: 0.2)
+        #expect(fixture.backend.calls.map(\.enabled) == [false])
+    }
+
+    @Test("A late unlock restarts the wait, and a silent relock blocks the final switch")
+    func systemWakeVerifiesSessionAtDisconnect() {
+        let fixture = DisplayFixture(builtInOnline: false)
+        fixture.monitor.isSessionUnlocked = true
+        fixture.coordinator.start()
+        fixture.monitor.emit(.systemWillSleep)
+        fixture.monitor.emit(.systemDidWake)
+        fixture.scheduler.advance(by: 1.5)
+        fixture.monitor.emit(.sessionUnlocked)
+        fixture.scheduler.advance(by: 1.7)
+        #expect(fixture.backend.calls.map(\.enabled) == [true])
+        fixture.monitor.isSessionUnlocked = false
+        fixture.scheduler.advance(by: 0.2)
+        #expect(fixture.backend.calls.map(\.enabled) == [true])
+        #expect(fixture.coordinator.snapshot.status == .transitioning(.waitingForUnlock))
+        fixture.monitor.emit(.sessionUnlocked)
+        fixture.scheduler.advance(by: 1.9)
+        #expect(fixture.backend.calls.map(\.enabled) == [true, false])
+    }
+
+    @Test("A wake with no lock prompt still gets a full stabilization interval, even if willSleep was missed")
+    func systemWakeWithoutLockPrompt() {
+        let fixture = DisplayFixture()
+        fixture.monitor.isSessionUnlocked = true
+        fixture.coordinator.start()
+        fixture.monitor.emit(.screensDidSleep)
+        fixture.monitor.emit(.screensDidWake)
+        fixture.scheduler.advance(by: 0.5)
+        fixture.monitor.emit(.systemDidWake)
+        fixture.scheduler.advance(by: 1.7)
+        #expect(fixture.backend.calls.isEmpty)
+        fixture.scheduler.advance(by: 0.2)
+        #expect(fixture.backend.calls.map(\.enabled) == [false])
+        fixture.scheduler.advance(by: 10)
+        fixture.monitor.emit(.systemDidWake)
+        fixture.scheduler.advance(by: 3)
+        #expect(fixture.backend.calls.map(\.enabled) == [false])
+    }
+
+    @Test("A relock or replaced monitor restarts stabilization, even without a display callback",
+          arguments: [true, false])
+    func systemWakeRestartsStabilization(hasCallback: Bool) {
+        let fixture = DisplayFixture(builtInOnline: false)
+        fixture.coordinator.start()
+        fixture.monitor.emit(.systemWillSleep)
+        fixture.monitor.emit(.systemDidWake)
+        fixture.monitor.emit(.sessionUnlocked)
+        fixture.scheduler.advance(by: 1.6)
+        fixture.monitor.emit(.sessionLocked)
+        fixture.scheduler.advance(by: 2)
+        #expect(fixture.backend.calls.map(\.enabled) == [true])
+        fixture.monitor.emit(.sessionUnlocked)
+        fixture.scheduler.advance(by: 1.6)
+        fixture.backend.descriptorsByID[3] = externalDescriptor(id: 3)
+        fixture.backend.skyLightIDs = [1, 3]
+        fixture.backend.onlineIDs = [1, 3]
+        if hasCallback { fixture.monitor.emit(.displayTopologyChanged) }
+        fixture.scheduler.advance(by: 1.7)
+        #expect(fixture.backend.calls.map(\.enabled) == [true])
+        fixture.scheduler.advance(by: 0.4)
+        #expect(fixture.backend.calls.map(\.enabled) == [true, false])
+    }
+
+    @Test("Recovery ignores a virtual stand-in and catches an external returning silently after a long lock")
+    func systemWakeAfterLongLock() {
+        let fixture = DisplayFixture(builtInOnline: false)
+        fixture.coordinator.start()
+        fixture.monitor.emit(.systemWillSleep)
+        fixture.backend.descriptorsByID[2] = edidCloningSleepVirtualDescriptor(id: 2)
+        fixture.monitor.emit(.systemDidWake)
+        fixture.scheduler.advance(by: 30)
+        fixture.monitor.emit(.sessionUnlocked)
+        fixture.scheduler.advance(by: 2)
+        #expect(fixture.backend.calls.map(\.enabled) == [true])
+        fixture.backend.descriptorsByID[2] = externalDescriptor()
+        fixture.scheduler.advance(by: 2.7)
+        #expect(fixture.backend.calls.map(\.enabled) == [true])
+        fixture.scheduler.advance(by: 0.2)
+        #expect(fixture.backend.calls.map(\.enabled) == [true, false])
+    }
+
+    @Test("System wake respects the closed lid and emergency restore cancels a queued switch")
+    func systemWakeClosedLidAndEmergencyRestore() {
+        let fixture = DisplayFixture(builtInOnline: false)
+        fixture.coordinator.start()
+        fixture.monitor.emit(.systemWillSleep)
+        fixture.backend.clamshellClosed = true
+        fixture.monitor.emit(.systemDidWake)
+        fixture.monitor.emit(.sessionUnlocked)
+        fixture.scheduler.advance(by: 5)
+        #expect(fixture.backend.calls.isEmpty)
+        fixture.backend.clamshellClosed = false
+        fixture.monitor.emit(.clamshellStateChanged)
+        fixture.scheduler.advance(by: 1)
+        #expect(fixture.backend.calls.map(\.enabled) == [true])
+        fixture.coordinator.triggerEmergencyRestore()
+        fixture.monitor.emit(.sessionUnlocked)
+        fixture.monitor.emit(.displayTopologyChanged)
+        fixture.scheduler.advance(by: 10)
+        #expect(fixture.backend.calls.map(\.enabled) == [true])
+        #expect(fixture.coordinator.snapshot.status == .pausedDualScreen(externalCount: 1))
+    }
+
+    @Test("Locked restore failures retry on unlock even when the external still looks healthy")
+    func systemWakeFailedRestore() {
+        let fixture = DisplayFixture(builtInOnline: false)
+        fixture.coordinator.start()
+        fixture.monitor.emit(.systemWillSleep)
+        fixture.backend.ignoreEnableMutations = true
+        fixture.monitor.emit(.systemDidWake)
+        #expect(fixture.backend.calls.map(\.enabled) == [true, true])
+        fixture.backend.ignoreEnableMutations = false
+        fixture.monitor.emit(.sessionUnlocked)
+        #expect(fixture.coordinator.snapshot.topology.isBuiltInOnline)
+        fixture.scheduler.advance(by: 1)
+        fixture.monitor.emit(.systemWillSleep)
+        fixture.scheduler.advance(by: 10)
+        #expect(fixture.backend.calls.map(\.enabled) == [true, true, true])
+    }
+
+    @Test("Rescues the built-in immediately on system wake if the cable was unplugged during sleep")
     func wakeRescueWhenUnpluggedDuringSleep() {
         let backend = MockDisplayBackend(
             descriptors: [builtInDescriptor(online: false), externalDescriptor(online: true)],
@@ -557,14 +731,8 @@ struct DisplayCoordinatorTests {
 
         // Wake up with built-in STILL offline and 0 external monitors connected
         monitor.emit(.systemDidWake)
-        // Within first 1.5s grace, waits quietly for slow dock
-        scheduler.advance(by: 1.5)
-        #expect(backend.calls.isEmpty)
-
-        // At 1.8s grace expiration, rescues built-in display automatically
-        scheduler.advance(by: 0.4)
-        #expect(backend.calls.count == 1)
-        #expect(backend.calls[0].id == 1 && backend.calls[0].enabled == true)
+        #expect(backend.calls.map(\.enabled) == [true])
+        #expect(coordinator.snapshot.topology.isBuiltInOnline)
         #expect(coordinator.snapshot.status == .standbyNoExternal)
     }
 
@@ -693,11 +861,11 @@ struct DisplayCoordinatorTests {
         scheduler.advance(by: 0.85)
         #expect(coordinator.snapshot.status == .activeSingleExternal(externalCount: 1))
 
-        // Sleep + unplug + wake triggers waitingForExternalWake during 2.5s grace window
-        monitor.emit(.systemWillSleep)
+        // Display-only wake still has a brief grace period for an external monitor.
+        monitor.emit(.screensDidSleep)
         backend.descriptorsByID[2] = externalDescriptor(online: false)
         backend.onlineIDs = []
-        monitor.emit(.systemDidWake)
+        monitor.emit(.screensDidWake)
         #expect(coordinator.snapshot.status == .transitioning(.waitingForExternalWake))
     }
 

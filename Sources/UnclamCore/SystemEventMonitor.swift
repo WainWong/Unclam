@@ -10,21 +10,25 @@ public enum SystemEvent: Equatable, Sendable {
     case screensDidWake
     case systemWillSleep
     case systemDidWake
+    case sessionLocked
+    case sessionBecameActive
     case sessionUnlocked
     case clamshellStateChanged
 }
 
 @MainActor
 public protocol SystemEventMonitoring: AnyObject {
+    var isSessionUnlocked: Bool { get }
     func start(handler: @escaping @MainActor (SystemEvent) -> Void)
     func stop()
 }
 
 /// Production monitor bridging CoreGraphics display reconfiguration callbacks,
-/// `NSWorkspace` sleep/wake/session notifications, `DistributedNotificationCenter` screen unlock,
+/// `NSWorkspace` sleep/wake/session notifications, `DistributedNotificationCenter` screen lock and unlock,
 /// and kernel `IOKit` (`IODisplayWrangler` & `IOPMrootDomain`) signals onto `@MainActor`.
 @MainActor
 public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
+    private static let screenLockedNotification = Notification.Name("com.apple.screenIsLocked")
     private static let screenUnlockedNotification = Notification.Name("com.apple.screenIsUnlocked")
     /// `iokit_common_msg(0x210)` (`kIOMessageDeviceWillPowerOff`)
     private static let ioMessageDeviceWillPowerOff: UInt32 = 0xE000_0210
@@ -35,7 +39,7 @@ public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var isDisplayCallbackRegistered = false
     private var screenParametersObserver: NSObjectProtocol?
-    private var isDistributedObserverRegistered = false
+    private var screenLocked = false
     private var ioNotificationPort: IONotificationPortRef?
     private var displayWranglerNotification: io_object_t = IO_OBJECT_NULL
     private var rootDomainNotification: io_object_t = IO_OBJECT_NULL
@@ -45,6 +49,17 @@ public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
         super.init()
     }
 
+    /// A Mac can wake without a password prompt or an unlock notification. Check the
+    /// console as well, since activating a session alone does not dismiss its lock screen.
+    public var isSessionUnlocked: Bool {
+        guard !screenLocked, let session = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        return session[kCGSessionOnConsoleKey as String] as? Bool == true
+            && session[kCGSessionLoginDoneKey as String] as? Bool == true
+            && session["CGSSessionScreenIsLocked"] as? Bool != true
+    }
+
     public func start(handler: @escaping @MainActor (SystemEvent) -> Void) {
         stop()
         self.eventHandler = handler
@@ -52,13 +67,19 @@ public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
 
         registerDisplayCallback()
         registerWorkspaceNotifications()
-        registerDistributedUnlockNotification()
+        for name in [Self.screenLockedNotification, Self.screenUnlockedNotification] {
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(handleScreenLockChange(_:)), name: name,
+                object: nil, suspensionBehavior: .deliverImmediately
+            )
+        }
         registerIOKitNotifications()
     }
 
     public func stop() {
         unregisterIOKitNotifications()
-        unregisterDistributedUnlockNotification()
+        DistributedNotificationCenter.default().removeObserver(self)
+        screenLocked = false
         unregisterDisplayCallback()
 
         let center = NSWorkspace.shared.notificationCenter
@@ -82,7 +103,7 @@ public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
             (NSWorkspace.screensDidWakeNotification, .screensDidWake, "NSWorkspace.screensDidWake"),
             (NSWorkspace.willSleepNotification, .systemWillSleep, "NSWorkspace.willSleep"),
             (NSWorkspace.didWakeNotification, .systemDidWake, "NSWorkspace.didWake"),
-            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionUnlocked, "NSWorkspace.sessionDidBecomeActive")
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionBecameActive, "NSWorkspace.sessionDidBecomeActive")
         ]
 
         for (name, event, label) in mappings {
@@ -95,39 +116,17 @@ public final class MacSystemEventMonitor: NSObject, SystemEventMonitoring {
         }
     }
 
-    private func registerDistributedUnlockNotification() {
-        guard !isDistributedObserverRegistered else { return }
-        DistributedNotificationCenter.default().addObserver(
-            self,
-            selector: #selector(handleDistributedScreenUnlocked(_:)),
-            name: Self.screenUnlockedNotification,
-            object: nil,
-            suspensionBehavior: .deliverImmediately
-        )
-        isDistributedObserverRegistered = true
-    }
-
-    private func unregisterDistributedUnlockNotification() {
-        guard isDistributedObserverRegistered else { return }
-        DistributedNotificationCenter.default().removeObserver(
-            self,
-            name: Self.screenUnlockedNotification,
-            object: nil
-        )
-        isDistributedObserverRegistered = false
-    }
-
-    @objc private func handleDistributedScreenUnlocked(_ notification: Notification) {
+    @objc nonisolated private func handleScreenLockChange(_ notification: Notification) {
+        let name = notification.name
+        let deliver: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self, self.eventHandler != nil else { return }
+            self.screenLocked = name == Self.screenLockedNotification
+            self.emit(self.screenLocked ? .sessionLocked : .sessionUnlocked, source: name.rawValue)
+        }
         if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                self.emit(.sessionUnlocked, source: "com.apple.screenIsUnlocked")
-            }
+            MainActor.assumeIsolated { deliver() }
         } else {
-            DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.emit(.sessionUnlocked, source: "com.apple.screenIsUnlocked")
-                }
-            }
+            DispatchQueue.main.async(execute: deliver)
         }
     }
 

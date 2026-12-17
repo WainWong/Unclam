@@ -9,6 +9,8 @@
 "status.paused.no_external" = "Paused · No External Display";
 "status.standby" = "Built-in Only · Auto on Connect";
 "status.awaiting_confirm" = "Awaiting Confirmation · Reverts in 15s";
+"status.transition.internal" = "Waiting for built-in display to wake…";
+"status.transition.unlock" = "Waiting for screen unlock…";
 "status.transition.wake" = "Waiting for external display to wake…";
 "status.transition.signal" = "Waiting for external display signal…";
 "status.transition.stabilize" = "External display connected, switching…";

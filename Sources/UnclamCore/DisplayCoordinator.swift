@@ -6,9 +6,9 @@ public struct CoordinatorTimingConfig: Equatable, Sendable {
     public var externalStabilizeDelay: TimeInterval
     /// Total post-wake observation window for slow-handshaking USB-C / DP external monitors.
     public var wakeObservationWindow: TimeInterval
-    /// Grace window on full system wake (`systemDidWake`) before assuming external cable was unplugged during sleep.
-    public var wakeOfflineRescueDelay: TimeInterval
-    /// Shorter grace window on display-only wake (`screensDidWake`) so unplugged wake lights up under 1s.
+    /// Minimum stable display configuration after system wake and unlock.
+    public var systemWakeStabilizeDelay: TimeInterval
+    /// Grace window for an external monitor to reconnect after display-only sleep.
     public var screenWakeOfflineRescueDelay: TimeInterval
     /// Periodic re-check interval used strictly inside `wakeObservationWindow`.
     public var wakePollInterval: TimeInterval
@@ -22,7 +22,7 @@ public struct CoordinatorTimingConfig: Equatable, Sendable {
     public init(
         externalStabilizeDelay: TimeInterval = 0.8,
         wakeObservationWindow: TimeInterval = 5.0,
-        wakeOfflineRescueDelay: TimeInterval = 1.8,
+        systemWakeStabilizeDelay: TimeInterval = 1.8,
         screenWakeOfflineRescueDelay: TimeInterval = 0.8,
         wakePollInterval: TimeInterval = 1.0,
         restoreRetryInterval: TimeInterval = 1.0,
@@ -31,7 +31,7 @@ public struct CoordinatorTimingConfig: Equatable, Sendable {
     ) {
         self.externalStabilizeDelay = externalStabilizeDelay
         self.wakeObservationWindow = wakeObservationWindow
-        self.wakeOfflineRescueDelay = wakeOfflineRescueDelay
+        self.systemWakeStabilizeDelay = systemWakeStabilizeDelay
         self.screenWakeOfflineRescueDelay = screenWakeOfflineRescueDelay
         self.wakePollInterval = wakePollInterval
         self.restoreRetryInterval = restoreRetryInterval
@@ -42,6 +42,8 @@ public struct CoordinatorTimingConfig: Equatable, Sendable {
 
 /// Language-agnostic transition phase reported while display hardware stabilizes or wakes.
 public enum TransitionReason: Equatable, Sendable {
+    case waitingForBuiltInWake
+    case waitingForUnlock
     case waitingForExternalWake
     case waitingForExternalSignal
     case stabilizingBeforeDisconnect
@@ -89,8 +91,14 @@ public final class DisplayCoordinator {
 
     private var isStarted = false
     private var isTerminating = false
-    private var areScreensAsleep = false
-    private var isSystemSleeping = false
+    private var isAsleep = false
+
+    // System and screen wake notifications may be duplicated or arrive after Touch ID unlock.
+    // Only the first one in a sleep cycle should bring the panel back.
+    private enum SystemWakePhase { case idle, protectingBuiltIn, completed }
+    private var systemWakePhase = SystemWakePhase.idle
+    private var recoveringSystemWake: Bool { systemWakePhase == .protectingBuiltIn }
+
     private var isTransitioning = false
     private var pendingDisconnectTimer: CancellableTimer?
     private var disconnectVerificationTimer: CancellableTimer?
@@ -105,10 +113,6 @@ public final class DisplayCoordinator {
     private var requestedFirstDisconnect = false
     private var pendingConfirmation: (token: UUID, timeout: CancellableTimer)? {
         didSet { oldValue?.timeout.cancel() }
-    }
-
-    private var isAsleep: Bool {
-        areScreensAsleep || isSystemSleeping
     }
 
     public init(
@@ -163,6 +167,8 @@ public final class DisplayCoordinator {
         pendingConfirmation = nil
         requestedFirstDisconnect = false
         eventMonitor.stop()
+        systemWakePhase = .idle
+        isAsleep = false
         isStarted = false
     }
 
@@ -230,52 +236,48 @@ public final class DisplayCoordinator {
         guard !isTerminating else { return }
         switch event {
         case .screensDidSleep:
-            if !areScreensAsleep {
+            if !isAsleep {
                 UnclamLogger.coordinator.notice("Screens entered sleep; suppressing display transactions")
             }
-            areScreensAsleep = true
+            isAsleep = true
+            if systemWakePhase == .completed { systemWakePhase = .idle }
             cancelAllTimers()
 
         case .systemWillSleep:
             UnclamLogger.coordinator.notice("System entering sleep; suppressing display transactions")
-            isSystemSleeping = true
-            areScreensAsleep = true
-            cancelAllTimers()
+            isAsleep = true
+            prepareSystemWake()
 
-        case .screensDidWake:
+        case .screensDidWake, .systemDidWake:
             let wasAsleep = isAsleep
-            let wasSystemSleeping = isSystemSleeping
-            areScreensAsleep = false
-            isSystemSleeping = false
+            if event == .systemDidWake, systemWakePhase == .idle {
+                // A screen wake may have already scheduled a normal disconnect.
+                prepareSystemWake()
+            }
+            isAsleep = false
             if wasAsleep {
                 restoreFailureCount = 0
-                UnclamLogger.coordinator.notice("Screens woke (fromSystemSleep=\(wasSystemSleeping, privacy: .public))")
             }
-            let rescueDelay = wasSystemSleeping ? timing.wakeOfflineRescueDelay : timing.screenWakeOfflineRescueDelay
-            beginWakeObservationWindow(
-                rescueDelay: rescueDelay,
-                preserveExistingRescueDeadline: !wasAsleep
-            )
+            if !recoveringSystemWake {
+                beginScreenWakeGrace(preserveExistingRescueDeadline: !wasAsleep)
+            }
+            observeWake()
             reconcile()
 
-        case .systemDidWake:
-            let wasAsleep = isAsleep
-            areScreensAsleep = false
-            isSystemSleeping = false
-            if wasAsleep {
-                restoreFailureCount = 0
-                UnclamLogger.coordinator.notice("System woke from sleep")
+        case .sessionLocked:
+            if recoveringSystemWake {
+                cancelPendingDisconnect()
             }
-            beginWakeObservationWindow(
-                rescueDelay: timing.wakeOfflineRescueDelay,
-                preserveExistingRescueDeadline: !wasAsleep
-            )
-            reconcile()
 
         case .sessionUnlocked:
-            UnclamLogger.coordinator.notice("Session unlocked/activated; clearing wake delays for immediate reconciliation")
-            areScreensAsleep = false
-            isSystemSleeping = false
+            UnclamLogger.coordinator.notice("Session unlocked, checking displays immediately")
+            isAsleep = false
+            if recoveringSystemWake {
+                // The console can appear active before the unlock notification. Count the
+                // full interval from unlock and catch silent reconnections after a long lock.
+                cancelPendingDisconnect()
+                observeWake()
+            }
             restoreFailureCount = 0
             cancelRestoreRetry()
             wakeOfflineRescueTimer?.cancel()
@@ -286,56 +288,50 @@ public final class DisplayCoordinator {
         case .displayTopologyChanged:
             reconcile(fromDisplayChange: true)
 
-        case .clamshellStateChanged:
+        case .clamshellStateChanged, .sessionBecameActive:
             reconcile()
         }
+    }
+
+    private func prepareSystemWake() {
+        cancelAllTimers()
+        // A confirmation for a previous configuration must never authorize a new one.
+        if pendingConfirmation != nil {
+            pendingConfirmation = nil
+            preferences.isSingleExternalModeEnabled = false
+        }
+        systemWakePhase = preferences.isSingleExternalModeEnabled ? .protectingBuiltIn : .completed
     }
 
     private func clearSleepBlockingForUserAction(reason: String) {
         if isAsleep {
             UnclamLogger.coordinator.notice("Clearing sleep flag due to user action: \(reason, privacy: .public)")
         }
-        areScreensAsleep = false
-        isSystemSleeping = false
+        isAsleep = false
         restoreFailureCount = 0
         cancelRestoreRetry()
     }
 
-    private func beginWakeObservationWindow(
-        rescueDelay: TimeInterval,
-        preserveExistingRescueDeadline: Bool
-    ) {
-        let now = scheduler.now
-        wakeWindowDeadline = now.addingTimeInterval(timing.wakeObservationWindow)
-
-        let topology = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
-        if preferences.isSingleExternalModeEnabled
-            && !topology.isBuiltInOnline
-            && !topology.hasAwakeExternalDisplay
-            && !topology.isClamshellClosed
-        {
-            let hasActiveDeadline = preserveExistingRescueDeadline
-                && (wakeOfflineRescueDeadline.map { now < $0 } ?? false)
-            if !hasActiveDeadline {
-                let clampedDelay = max(0, rescueDelay)
-                if clampedDelay == 0 {
-                    wakeOfflineRescueTimer?.cancel()
-                    wakeOfflineRescueTimer = nil
-                    wakeOfflineRescueDeadline = nil
-                } else {
-                    wakeOfflineRescueDeadline = now.addingTimeInterval(clampedDelay)
-                    wakeOfflineRescueTimer?.cancel()
-                    wakeOfflineRescueTimer = scheduler.schedule(after: clampedDelay) { [weak self] in
-                        guard let self else { return }
-                        self.wakeOfflineRescueTimer = nil
-                        self.wakeOfflineRescueDeadline = nil
-                        self.reconcile()
-                    }
-                }
-            }
-        }
-
+    private func observeWake() {
+        wakeWindowDeadline = scheduler.now.addingTimeInterval(timing.wakeObservationWindow)
         scheduleNextWakePollIfNeeded()
+    }
+
+    private func beginScreenWakeGrace(preserveExistingRescueDeadline: Bool) {
+        guard preferences.isSingleExternalModeEnabled, timing.screenWakeOfflineRescueDelay > 0 else { return }
+        let topology = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
+        guard !topology.isBuiltInOnline, !topology.hasAwakeExternalDisplay, !topology.isClamshellClosed else { return }
+        if preserveExistingRescueDeadline, let deadline = wakeOfflineRescueDeadline, scheduler.now < deadline {
+            return
+        }
+        wakeOfflineRescueDeadline = scheduler.now.addingTimeInterval(timing.screenWakeOfflineRescueDelay)
+        wakeOfflineRescueTimer?.cancel()
+        wakeOfflineRescueTimer = scheduler.schedule(after: timing.screenWakeOfflineRescueDelay) { [weak self] in
+            guard let self else { return }
+            self.wakeOfflineRescueTimer = nil
+            self.wakeOfflineRescueDeadline = nil
+            self.reconcile()
+        }
     }
 
     private func scheduleNextWakePollIfNeeded() {
@@ -356,7 +352,7 @@ public final class DisplayCoordinator {
     private func shouldRestore(_ topology: DisplayTopology, modeEnabled: Bool) -> Bool {
         guard !topology.isBuiltInOnline else { return false }
         if modeEnabled {
-            return !topology.isClamshellClosed && !topology.hasAwakeExternalDisplay
+            return !topology.isClamshellClosed && (recoveringSystemWake || !topology.hasAwakeExternalDisplay)
         }
         return !(topology.isClamshellClosed && topology.hasOnlineExternalDisplay)
     }
@@ -369,7 +365,7 @@ public final class DisplayCoordinator {
         var topology = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
         // CoreGraphics may report sleep just before the workspace does. Allow time for
         // the sleep event to cancel recovery, but never delay an actual unplug or unlock.
-        if fromDisplayChange, snapshot.topology.hasAwakeExternalDisplay,
+        if fromDisplayChange, !recoveringSystemWake, snapshot.topology.hasAwakeExternalDisplay,
            topology.hasOnlineExternalDisplay, !topology.hasAwakeExternalDisplay,
            !topology.isBuiltInOnline, preferences.isSingleExternalModeEnabled {
             if displaySleepCheckTimer == nil {
@@ -392,8 +388,12 @@ public final class DisplayCoordinator {
             pendingConfirmation = nil
         }
 
+        if recoveringSystemWake, topology != snapshot.topology {
+            cancelPendingDisconnect()
+        }
+
         if shouldRestore(topology, modeEnabled: modeEnabled) {
-            if modeEnabled, let deadline = wakeOfflineRescueDeadline, scheduler.now < deadline {
+            if modeEnabled, !recoveringSystemWake, let deadline = wakeOfflineRescueDeadline, scheduler.now < deadline {
                 publish(isModeEnabled: true, status: .transitioning(.waitingForExternalWake), topology: topology)
                 return
             }
@@ -423,6 +423,7 @@ public final class DisplayCoordinator {
         restoreFailureCount = 0
         let externalCount = topology.onlineExternalDisplays.count
         guard modeEnabled else {
+            if recoveringSystemWake { systemWakePhase = .completed }
             requestedFirstDisconnect = false
             publish(isModeEnabled: false, status: .pausedDualScreen(externalCount: externalCount), topology: topology)
             return
@@ -443,9 +444,25 @@ public final class DisplayCoordinator {
             return
         }
 
+        if recoveringSystemWake {
+            // WindowServer can list the internal panel as active before it powers on.
+            guard !topology.isClamshellClosed, topology.builtInDisplay?.isAsleep == false else {
+                cancelPendingDisconnect()
+                publish(isModeEnabled: true, status: .transitioning(.waitingForBuiltInWake), topology: topology)
+                return
+            }
+            guard eventMonitor.isSessionUnlocked else {
+                cancelPendingDisconnect()
+                publish(isModeEnabled: true, status: .transitioning(.waitingForUnlock), topology: topology)
+                return
+            }
+        }
         guard disconnectVerificationTimer == nil else { return }
         if pendingDisconnectTimer == nil {
-            pendingDisconnectTimer = scheduler.schedule(after: timing.externalStabilizeDelay) { [weak self] in
+            let delay = recoveringSystemWake
+                ? max(timing.systemWakeStabilizeDelay, timing.externalStabilizeDelay)
+                : timing.externalStabilizeDelay
+            pendingDisconnectTimer = scheduler.schedule(after: delay) { [weak self] in
                 guard let self else { return }
                 self.pendingDisconnectTimer = nil
                 self.executeScheduledDisconnect()
@@ -462,11 +479,20 @@ public final class DisplayCoordinator {
     }
 
     private func executeScheduledDisconnect() {
-        guard !isTerminating, !isAsleep, !isTransitioning, preferences.isSingleExternalModeEnabled,
-              hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID).canSafelyDisconnectBuiltIn
-        else {
+        guard !isTerminating, !isAsleep, !isTransitioning, preferences.isSingleExternalModeEnabled else {
             reconcile()
             return
+        }
+        let current = hardware.captureTopology(cachedBuiltInID: preferences.lastKnownBuiltInDisplayID)
+        // A monitor can swap IDs or modes without another callback, or the session can relock.
+        guard current.canSafelyDisconnectBuiltIn,
+              !recoveringSystemWake || (current == snapshot.topology && eventMonitor.isSessionUnlocked) else {
+            reconcile()
+            return
+        }
+        if recoveringSystemWake {
+            systemWakePhase = .completed
+            UnclamLogger.coordinator.notice("Displays stable after system wake and unlock, requesting external-only mode")
         }
         requestedFirstDisconnect = !preferences.hasConfirmedFirstDisconnect
         let error = performDisconnect()

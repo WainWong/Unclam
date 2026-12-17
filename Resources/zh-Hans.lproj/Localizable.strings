@@ -9,6 +9,8 @@
 "status.paused.no_external" = "已暂停 · 未连接外接屏";
 "status.standby" = "仅内建屏 · 连接外接屏自动切换";
 "status.awaiting_confirm" = "等待确认 · 15 秒未确认自动恢复";
+"status.transition.internal" = "正在等待内建屏点亮…";
+"status.transition.unlock" = "正在等待屏幕解锁…";
 "status.transition.wake" = "正在等待外接屏唤醒…";
 "status.transition.signal" = "正在等待外接屏点亮…";
 "status.transition.stabilize" = "外接屏已连接，即将切换…";

@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/WainWong/Unclam/releases">
-      <img src="https://img.shields.io/badge/version-0.2.3-2B50EC?style=flat-square" alt="Version 0.2.3" />
+      <img src="https://img.shields.io/badge/version-0.2.4-2B50EC?style=flat-square" alt="Version 0.2.4" />
     </a>
     <img src="https://img.shields.io/badge/macOS-14%2B-1D3B94?style=flat-square" alt="macOS 14+" />
     <img src="https://img.shields.io/badge/Apple_Silicon-arm64-29B6F6?style=flat-square" alt="Apple Silicon" />
@@ -37,7 +37,7 @@ Traditional macOS clamshell mode forces you to close your MacBook lid, which dis
 - **Unmistakable Menu-Bar UI**: Pure vector `20×18pt` monochrome template icons reflect your live physical screen state at a glance (external only / dual display / built-in only), show your connected monitor's real name (e.g., `U2790B`), and ship with native `English` & `简体中文` localization.
 - **Four-Layer Anti-Lockout Safety Net**:
   1. **Session-only changes (`.forSession`)** expire when you log out or restart.
-  2. **Display checks before and after disconnect** require an awake physical external monitor. With the lid open, Unclam attempts to restore the built-in display as soon as it detects the last monitor disconnecting. It allows 0.8 seconds for a monitor to reconnect after display sleep and 1.8 seconds after system sleep. Unlocking triggers an immediate check.
+  2. **Display checks before and after disconnect** require an awake physical external monitor. With the lid open, Unclam tries to restore the built-in display immediately when the last monitor disconnects. After display-only sleep, it allows 0.8 seconds for the monitor to reconnect and checks immediately on unlock. After system sleep, Unclam first tries to restore the built-in display. It waits for an unlocked session, an awake built-in panel, and an awake physical monitor with a stable display configuration for 1.8 seconds before switching back.
   3. **15-second first-disconnect confirmation** pauses single-external mode and attempts to restore the built-in display if the countdown expires or the configuration becomes invalid. If the Mac is asleep, recovery waits until it wakes.
   4. **Zero-Permission Global Rescue Hotkey (`⌃⌥⌘U`) + CLI `--restore`**: Uses Carbon `RegisterEventHotKey` (requires zero Accessibility or Input Monitoring permissions) so pressing `Control + Option + Command + U` immediately restores the built-in display and pauses single-external mode at any time.
 - **Ultra-Lightweight Native AppKit**: Native arm64 binary, no Dock icon (`LSUIElement`), zero third-party dependencies, native macOS 26+ layered Liquid Glass (`Default` / `Dark` / `Clear`) app icon in Releases, and builds cleanly locally with Command Line Tools alone (no full `Xcode.app` required).
@@ -94,6 +94,7 @@ The bundled executable also serves as a CLI diagnostic and emergency recovery to
 
 ## Hardware & System Notes
 
+- **A black external screen with only the pointer visible** can still appear awake to macOS. Unclam cannot verify that the desktop is visible. Press `⌃⌥⌘U` to pause automatic switching and restore the built-in display. Once you can use the built-in display, try reconnecting the external video cable.
 - **Use Extended Display Mode**: Keep `System Settings → Displays` set to **Extended Display** (not Mirroring) so your external monitor and built-in display keep their native aspect ratios.
 - **Brief Brightness Ramp on Re-Enable**: When the built-in display powers back on from a soft-disconnect, Apple's Display Coprocessor (DCP) briefly brings the panel up at its hardware default brightness (~`0.1–0.3s`) before macOS restores your saved brightness level.
 - **Battery Power**: Best used while plugged into AC or USB-C PD monitor power; on pure battery with the built-in panel disconnected, prolonged screen lock may still trigger `powerd` system sleep.

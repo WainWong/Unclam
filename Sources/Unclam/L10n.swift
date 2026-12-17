@@ -57,6 +57,10 @@ enum L10n {
 
     static func transitionText(_ reason: TransitionReason) -> String {
         switch reason {
+        case .waitingForBuiltInWake:
+            return tr("status.transition.internal", fallback: "Waiting for built-in display to wake…")
+        case .waitingForUnlock:
+            return tr("status.transition.unlock", fallback: "Waiting for screen unlock…")
         case .waitingForExternalWake:
             return tr("status.transition.wake", fallback: "Waiting for external display to wake…")
         case .waitingForExternalSignal:
